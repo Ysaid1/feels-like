@@ -147,17 +147,20 @@ test("still works when the street map can't be reached", async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
-test("a shared link previews as a card, and the card is served", async ({ page, request, isMobile }) => {
+test("a shared link previews as a card, and the card is served", async ({ page, isMobile }) => {
   test.skip(isMobile, "same files on every device");
   await page.goto("./");
   const og = (key: string) => page.locator(`meta[property="${key}"]`).getAttribute("content");
   expect(await og("og:title")).toContain("Feels Like");
   expect(await og("og:image")).toMatch(/^https:\/\/.+\/og\.png$/);
   expect(await page.locator('meta[name="twitter:card"]').getAttribute("content")).toBe("summary_large_image");
-  // The image ships with the site (locally, or on the deployed copy).
-  const img = await request.get(new URL("og.png", page.url()).href);
-  expect(img.status()).toBe(200);
-  expect(img.headers()["content-type"]).toBe("image/png");
+  // The image ships with the site (locally, or on the deployed copy). Fetched
+  // from the page, so it takes the browser's network path, like a visitor.
+  const img = await page.evaluate(async () => {
+    const r = await fetch("og.png", { cache: "no-store" });
+    return { status: r.status, type: r.headers.get("content-type") };
+  });
+  expect(img).toEqual({ status: 200, type: "image/png" });
 });
 
 test("broken links fall back gracefully", async ({ page }) => {
