@@ -61,3 +61,16 @@ export function scoreWords(score: number): string {
   if (score >= 60) return "Somewhat similar";
   return "Loosely similar";
 }
+
+/**
+ * Map dots for what the original area is known for (its standout groups,
+ * most distinctive first): orange, aqua, violet. Validated as a set for
+ * points on the map (every pair, for color-blind and full-color vision,
+ * against the map's land color); blue is left to the match zones. They sit
+ * below 3:1 on the land, so every dot has a white ring and a name on hover,
+ * and the same colors key the chips in the panel and the legend.
+ */
+export const KEY_COLORS = ["#f47230", "#00b894", "#6a4ce2"] as const;
+
+/** Every other place: a neutral that recedes behind the keyed ones. */
+export const OTHER_PLACE = "#8b877f";

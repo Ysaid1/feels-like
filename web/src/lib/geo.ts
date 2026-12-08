@@ -75,3 +75,26 @@ export function bboxBounds(b: [number, number, number, number]): [[number, numbe
 export function inBBox(b: [number, number, number, number], lon: number, lat: number): boolean {
   return lon >= b[0] && lon <= b[2] && lat >= b[1] && lat <= b[3];
 }
+
+/**
+ * The zoom at which a map centered at latitude `toLat` shows the same meters
+ * per pixel as a map at `zoom` centered at `fromLat` (Web Mercator stretches
+ * with 1 / cos(latitude)), so two cities can be compared at the same scale.
+ */
+export function sameScaleZoom(zoom: number, fromLat: number, toLat: number): number {
+  const rad = Math.PI / 180;
+  return zoom + Math.log2(Math.cos(toLat * rad) / Math.cos(fromLat * rad));
+}
+
+/** Meters per screen pixel at a zoom and latitude (512-pixel tiles, as MapLibre uses). */
+export function metersPerPixel(zoom: number, lat: number): number {
+  return (40_075_016.686 * Math.cos((lat * Math.PI) / 180)) / (512 * 2 ** zoom);
+}
+
+/** A camera move longer than this, from a city-level view, flies over the globe. */
+export const FLY_KM = 60;
+
+/** How long the flight between two cities takes: longer for farther, within limits. */
+export function flightMs(km: number): number {
+  return Math.round(Math.min(3800, Math.max(2000, 1600 + 400 * Math.log2(Math.max(km, 1) / 100))));
+}

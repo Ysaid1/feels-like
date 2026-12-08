@@ -1,33 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
-
-const KREUZBERG_TO_LISBON = "#from=berlin&at=891f18b25b3ffff&name=Kreuzberg&to=lisbon";
-
-async function open(page: Page, hash = "") {
-  const errors: string[] = [];
-  page.on("pageerror", (e) => errors.push(e.message));
-  await page.goto(`./${hash}`);
-  await expect(page.getByTestId("map")).toHaveAttribute("data-ready", "1");
-  return errors;
-}
-
-const cards = (page: Page) => page.getByTestId("match-card");
-
-/** Every numbered pin is inside the visible map, once the camera settles. */
-async function expectPinsInView(page: Page) {
-  const pins = page.getByRole("button", { name: /^Match \d:/ });
-  await expect(pins).toHaveCount(3);
-  await expect(async () => {
-    const map = (await page.getByTestId("map").boundingBox())!;
-    for (const pin of await pins.all()) {
-      const b = (await pin.boundingBox())!;
-      expect(b.x).toBeGreaterThanOrEqual(map.x);
-      expect(b.y).toBeGreaterThanOrEqual(map.y);
-      expect(b.x + b.width).toBeLessThanOrEqual(map.x + map.width);
-      expect(b.y + b.height).toBeLessThanOrEqual(map.y + map.height);
-    }
-  }).toPass({ timeout: 10_000 });
-}
+import { cards, expectPinsInView, KREUZBERG_TO_LISBON, open } from "./helpers";
 
 test("landing page explains itself and waits for a neighborhood", async ({ page }) => {
   const errors = await open(page);

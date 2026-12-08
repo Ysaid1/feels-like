@@ -1,20 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { MapView, type Camera, type CameraMove, type MapMarker } from "./components/MapView";
+import type { InsetView } from "./components/InsetMap";
+import { MapView, type Camera, type CameraMove, type MapMarker, type PlaceKey } from "./components/MapView";
 import { MatchCard } from "./components/MatchCard";
 import { SearchBox } from "./components/SearchBox";
 import { loadCity, loadIndex } from "./lib/data";
-import { describe, explain, KIND } from "./lib/explain";
+import { mapPlaces, walkStays } from "./lib/around";
+import { KEY_COLORS } from "./lib/colors";
+import { describe, explain, KIND, PHRASES, standouts } from "./lib/explain";
 import {
   areaLabel,
   cellCenter,
   cellIndex,
   distanceKm,
   fingerprints,
-  nearbyStays,
   nearestCell,
   notablePlaces,
 } from "./lib/fingerprint";
 import { boundsAround, inBBox } from "./lib/geo";
+import { mapsSearch, safeWebsite } from "./lib/links";
 import { AVOID_KM, FOCUS, FOCUS_IDS, rank, weightsFor, type FocusId } from "./lib/match";
 import { buildEntries, type SearchEntry } from "./lib/search";
 import type { CityData, IndexData } from "./lib/types";
@@ -42,6 +45,8 @@ export default function App() {
   const [copied, setCopied] = useState(false);
   /** Bumped to ask for the matches to be framed again, even if they are unchanged. */
   const [frameReq, setFrameReq] = useState(0);
+  /** A place pointed at in a card, lit up on the map. */
+  const [hoverPlace, setHoverPlace] = useState<string | null>(null);
   const resultsRef = useRef<HTMLElement>(null);
   /** Opened from a shared link: show the matches first on small screens. */
   const fromLink = useRef(false);
@@ -153,6 +158,22 @@ export default function App() {
 
   const showResults = Boolean(view.from && view.to && !picking);
 
+  // What the original is known for (up to three groups) keys the map's dots,
+  // with the same colors in the panel, the cards and the legend.
+  const keyGroups = useMemo(() => (srcFp && index ? standouts(srcFp, groupIds, index.baseline) : []), [srcFp, groupIds, index]);
+  const colorOf = useCallback((g: number) => KEY_COLORS[keyGroups.indexOf(g)] ?? null, [keyGroups]);
+  const keyColor = useCallback(
+    (text: string) => {
+      const k = keyGroups.findIndex((g) => PHRASES[groupIds[g]]?.lots === text);
+      return k >= 0 ? KEY_COLORS[k] : undefined;
+    },
+    [keyGroups, groupIds],
+  );
+  const placeKey: PlaceKey[] = keyGroups.map((g, k) => {
+    const short = PHRASES[groupIds[g]].short;
+    return { label: short[0].toUpperCase() + short.slice(1), color: KEY_COLORS[k] };
+  });
+
   // Once the matches are known, frame them (with room for their 10-minute
   // walks) rather than the whole city; again whenever they change or a city
   // is chosen again.
@@ -209,13 +230,13 @@ export default function App() {
       if (!index) return;
       setView((v) => ({ ...v, to: slug }));
       setPicking(false);
+      // The camera moves once the matches are known, straight to them: a flight
+      // started now would stutter while the city's data is read and ranked.
       setFrameReq((n) => n + 1);
-      // Show the city while its data loads; the matches are framed once known.
-      if (!cities[slug]) setCamera(cam({ kind: "bounds", bounds: index.cities[slug].bbox, maxZoom: 12.5 }));
       // On small screens the results are below the fold.
       requestAnimationFrame(() => resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
     },
-    [index, cities],
+    [index],
   );
 
   const toggleFocus = (f: FocusId | null) =>
@@ -272,7 +293,8 @@ export default function App() {
         center,
         why: explain(srcFp, fp, groupIds, groupLabels, index.baseline),
         places: notablePlaces(destCity, i).map((place) => ({ place, kind: KIND[groupIds[place.group]] ?? "" })),
-        stays: nearbyStays(destCity, center, 3, 0.8),
+        // The same stays the map marks, nearest first.
+        stays: walkStays(destCity, i, 3),
       };
     };
     const out = result.top.map((m, k) => make(`m${k}`, String(k + 1), m.index, m.score));
@@ -293,11 +315,34 @@ export default function App() {
         n: c.n ?? "•",
         center: c.center,
         label: `${c.n ? `Match ${c.n}` : "Your spot"}: ${c.name}, ${c.score}% similar`,
+        tag: `${c.name} · ${c.score}%`,
         selected: c.id === selected,
       }))
     : [];
 
   const selectedCard = cards.find((c) => c.id === selected);
+
+  // The open match's places and places to stay, on the map.
+  const selectedIndex = selectedCard?.index ?? null;
+  const mapDots = useMemo(() => {
+    if (!showResults || !destCity || selectedIndex === null) return [];
+    return mapPlaces(destCity, selectedIndex, colorOf, {
+      place: (name) => mapsSearch(`${name}, ${destCity.name}`),
+      stay: (s) => safeWebsite(s.website) ?? mapsSearch(`${s.name}, ${destCity.name}`),
+    });
+  }, [showResults, destCity, selectedIndex, colorOf]);
+
+  // The original neighborhood beside it, at the same scale, when it's in another city.
+  const inset: InsetView | null = useMemo(() => {
+    if (!showResults || !srcCity || srcIdx === null || !srcCenter || !destCity || destCity === srcCity || !view.from) return null;
+    return {
+      title: `${srcName}, ${srcCity.name}`,
+      cell: view.from.cell,
+      center: srcCenter,
+      places: mapPlaces(srcCity, srcIdx, colorOf, { place: () => "", stay: () => "" }).filter((p) => !p.hotel),
+    };
+    // srcCenter is derived from srcCity and srcIdx.
+  }, [showResults, srcCity, srcIdx, destCity, view.from, srcName, colorOf]);
   const areas: { cell: string; kind: "source" | "selected" }[] = [];
   if (mapMode === "pick" && srcCity && mapCity === srcCity && view.from) areas.push({ cell: view.from.cell, kind: "source" });
   if (mapMode === "results" && destCity && selectedCard) areas.push({ cell: destCity.cells[selectedCard.index], kind: "selected" });
@@ -407,11 +452,15 @@ export default function App() {
               </p>
               {srcDescription.length > 0 && (
                 <ul className="tags" aria-label={`What ${srcName} is like`}>
-                  {srcDescription.map((t) => (
-                    <li key={t} className="tag">
-                      {t}
-                    </li>
-                  ))}
+                  {srcDescription.map((t) => {
+                    const color = keyColor(t);
+                    return (
+                      <li key={t} className="tag">
+                        {color && <span className="dot dot-key" style={{ background: color }} aria-hidden="true" />}
+                        {t}
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
               {!picking && view.to ? (
@@ -519,6 +568,8 @@ export default function App() {
                   places={c.places}
                   stays={c.stays}
                   expanded={c.id === selected}
+                  keyColor={keyColor}
+                  onPlaceHover={setHoverPlace}
                   onSelect={() => selectCard(c.id, c.center)}
                   onClose={
                     c.id === "inspect"
@@ -570,6 +621,10 @@ export default function App() {
             zones={showResults ? highlight : null}
             areas={areas}
             markers={markers}
+            places={mapDots}
+            placeKey={placeKey}
+            highlight={hoverPlace}
+            inset={inset}
             camera={camera}
             tooltip={tooltip}
             onHexClick={onHexClick}

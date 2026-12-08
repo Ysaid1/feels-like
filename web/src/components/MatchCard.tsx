@@ -1,3 +1,4 @@
+import { placeKeyOf } from "../lib/around";
 import { scoreColor, scoreWords } from "../lib/colors";
 import type { Explanation } from "../lib/explain";
 import type { Place, Stay } from "../lib/fingerprint";
@@ -18,11 +19,20 @@ export interface MatchCardProps {
   expanded: boolean;
   onSelect: () => void;
   onClose?: () => void;
+  /** The dot color of a ✓ reason that is also on the map, if it is one. */
+  keyColor?: (text: string) => string | undefined;
+  /** A place in the lists is pointed at (its key), or no longer (null). */
+  onPlaceHover?: (key: string | null) => void;
 }
-
 
 export function MatchCard(p: MatchCardProps) {
   const headingId = `${p.id}-title`;
+  const point = (place: { name: string; lon: number }) => ({
+    onMouseEnter: () => p.onPlaceHover?.(placeKeyOf(place)),
+    onMouseLeave: () => p.onPlaceHover?.(null),
+    onFocus: () => p.onPlaceHover?.(placeKeyOf(place)),
+    onBlur: () => p.onPlaceHover?.(null),
+  });
   return (
     <article
       className={`card${p.expanded ? " card-open" : ""}`}
@@ -54,11 +64,15 @@ export function MatchCard(p: MatchCardProps) {
       <div className="card-body">
         {p.why.shared.length > 0 && (
           <ul className="tags" aria-label="In common">
-            {p.why.shared.map((t) => (
-              <li key={t} className="tag tag-same">
-                <span aria-hidden="true">✓</span> {t}
-              </li>
-            ))}
+            {p.why.shared.map((t) => {
+              const color = p.keyColor?.(t);
+              return (
+                <li key={t} className="tag tag-same">
+                  <span aria-hidden="true">✓</span> {color && <span className="dot dot-key" style={{ background: color }} aria-hidden="true" />}
+                  {t}
+                </li>
+              );
+            })}
           </ul>
         )}
         {p.why.different.length > 0 && (
@@ -100,7 +114,7 @@ export function MatchCard(p: MatchCardProps) {
                 <h4>Around here</h4>
                 <ul className="places">
                   {p.places.map(({ place, kind }) => (
-                    <li key={place.name + place.lon}>
+                    <li key={place.name + place.lon} {...point(place)}>
                       <a href={mapsSearch(`${place.name}, ${p.cityName}`)} target="_blank" rel="noreferrer">
                         {place.name}
                       </a>
@@ -116,7 +130,7 @@ export function MatchCard(p: MatchCardProps) {
               {p.stays.length > 0 ? (
                 <ul className="places">
                   {p.stays.map((s) => (
-                    <li key={s.name + s.lon}>
+                    <li key={s.name + s.lon} {...point(s)}>
                       <a href={safeWebsite(s.website) ?? mapsSearch(`${s.name}, ${p.cityName}`)} target="_blank" rel="noreferrer">
                         {s.name}
                       </a>

@@ -59,6 +59,7 @@ The result becomes a % score. The app then explains each match in plain words, u
 - **Names are approximate.** Overture's neighborhood _areas_ are patchy, but its neighborhood _points_ are rich, so each hexagon takes the name of the nearest weighted point. Districts beat tiny micro-neighborhoods, and noisy names are filtered out: single squares, housing blocks, community boards.
 - **Outlines, not a heatmap.** The first version shaded every hexagon by score, and the city disappeared under a wall of blue. The map now outlines only the areas worth a look: _closest_ (within 5 points of the best) and _also similar_ (within 12, reaching down to the weakest numbered pick, never more than 8% of the city), as soft fills with crisp edges, merged into shapes rather than drawn cell by cell. Pointing at any spot still shows its score. I kept the full shading behind a legend checkbox for a while, then cut it: one clear way to read the map beats an option nobody needs.
 - **A street map from OpenStreetMap, with an all-Overture fallback.** The first version drew a basemap cut from Overture's own tiles (pruned at the protobuf level to 8 MB for all 20 cities). It needed no keys, but it had no buildings and few street names, so you couldn't tell where a match actually was. The default is now OpenFreeMap's Positron (free, no API key, OpenStreetMap data). If it doesn't answer within 6 seconds, the app switches to the Overture extract, which still ships with it. An outage costs detail, not the app, and an end-to-end test blocks OpenFreeMap to prove it. Everything the matching uses is Overture.
+- **A map that shows the evidence, not just the verdict.** The cards say "a bar scene"; the map shows the bars. Around the open match, its places are dots, colored by what _your_ neighborhood is known for (Kreuzberg's bars, galleries and cafés, keyed in the legend), with places to stay as small bed icons. Your neighborhood sits beside it at exactly the same scale, pins carry their name and score, and moving to a far city is a short flight over the globe. Each is capped to stay readable: dots only around the open match, at most 15 places to stay, a pin label hidden rather than overlapping, the inset on desktop only, no flight under reduced motion.
 - **Pinned to release `2026-11-18.0`** for reproducibility. The next quarterly release (`2026-12-16.0`) carries breaking schema changes.
 - **Deliberately cut:** rent and prices, safety, noise, opening hours, reviews (none of these are in Overture, and the app says so); booking (hotels link out); accounts and saved lists (a shareable URL covers sharing instead); a dark theme.
 
@@ -70,7 +71,7 @@ The result becomes a % score. The app then explains each match in plain words, u
 
 1. **A neighborhood you love.** Search one of about 4,400 named neighborhoods (accents optional), tap a well-known one, or zoom into any city and click a spot.
 2. **Where are you going?** Pick a city, or "Elsewhere in <same city>" if you're moving.
-3. **Read the matches.** The map frames the three closest areas, numbered, with every similar part of town outlined. Each comes with what's shared (✓), what's different (≠), counts within a 10-minute walk, example places and hotels a few minutes away. Tap **What matters most?** (Cafés, Food, Nightlife…) to re-rank. Click anywhere on the map to see how that spot compares. **Copy link** shares the exact view.
+3. **Read the matches.** The map frames the three closest areas, numbered and named, with every similar part of town outlined. Around the open match you see its places, colored by what your neighborhood is known for, and its places to stay; your neighborhood sits in the corner at the same scale, so you can compare them block for block. Point at a place in a card to find it on the map. Each match comes with what's shared (✓), what's different (≠), counts within a 10-minute walk, example places and hotels a few minutes away. Tap **What matters most?** (Cafés, Food, Nightlife…) to re-rank. Click anywhere on the map to see how that spot compares. **Copy link** shares the exact view.
 
 ## Repository
 
@@ -86,10 +87,12 @@ pipeline/            Python: Overture → the static files the app reads
   tests/             pytest: names, dedupe, labels, percentiles, tile pruning, ring decoding
 web/                 Vite + React + TypeScript + MapLibre GL + h3-js
   src/lib/           matching (match.ts), explanations (explain.ts), map zones (zones.ts),
+                     places around a match (around.ts), pin labels (pins.ts),
                      basemap + fallback (style.ts), decoding, search, URL state
-  src/components/    MapView, SearchBox, MatchCard
+  src/components/    MapView, InsetMap (the original at the same scale), SearchBox, MatchCard
   src/lib/*.test.ts  Vitest: unit tests + sanity tests on the real data
-  e2e/               Playwright: user flows on desktop and phone, plus an axe accessibility scan
+  e2e/               Playwright: user flows and the map (app.spec.ts, map.spec.ts) on desktop
+                     and phone, plus an axe accessibility scan
   scripts/images.mjs regenerates the README screenshot and the link-preview card from the real app
 .github/workflows/   CI: all tests, then deploy to GitHub Pages
 docs/TECHNICAL.md    the long technical write-up
@@ -113,7 +116,7 @@ make data      # fetch → build_cities → extract_basemap → extract_world
 Tests:
 
 ```sh
-make test      # pytest (43) + type-check + Vitest (135, incl. real-data sanity checks)
+make test      # pytest (43) + type-check + Vitest (164, incl. real-data sanity checks)
 make e2e       # Playwright on desktop + phone against a production build
 cd web && npm run eval                       # print famous neighborhoods' twins across cities
 cd web && npm run images                     # README screenshot + link-preview card (with `npm run preview` running)

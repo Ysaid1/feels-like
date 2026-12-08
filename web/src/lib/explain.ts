@@ -58,15 +58,20 @@ function traitTags(fp: Fingerprint): string[] {
   return tags;
 }
 
-/** What makes an area itself: its standout groups, then its character. */
-export function describe(fp: Fingerprint, groupIds: string[], baseline: number[], max = 4): string[] {
-  const standouts = groupIds
-    .map((id, g) => ({ id, l: lift(fp, g, baseline), n: fp.counts[g] }))
+/** The groups an area is known for (indices into groupIds), most distinctive first. */
+export function standouts(fp: Fingerprint, groupIds: string[], baseline: number[], max = 3): number[] {
+  return groupIds
+    .map((id, g) => ({ id, g, l: lift(fp, g, baseline), n: fp.counts[g] }))
     .filter((x) => x.l >= STANDOUT && x.n >= MIN_COUNT && PHRASES[x.id])
     .sort((a, b) => b.l - a.l)
-    .slice(0, 3)
-    .map((x) => PHRASES[x.id].lots);
-  return [...standouts, ...traitTags(fp)].slice(0, max);
+    .slice(0, max)
+    .map((x) => x.g);
+}
+
+/** What makes an area itself: its standout groups, then its character. */
+export function describe(fp: Fingerprint, groupIds: string[], baseline: number[], max = 4): string[] {
+  const known = standouts(fp, groupIds, baseline).map((g) => PHRASES[groupIds[g]].lots);
+  return [...known, ...traitTags(fp)].slice(0, max);
 }
 
 /** Differences a visitor notices less get mentioned less (schools vs. bars). */

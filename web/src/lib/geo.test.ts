@@ -2,7 +2,7 @@ import { cellToLatLng, gridDisk, latLngToCell } from "h3-js";
 import { describe, expect, it } from "vitest";
 import { distanceKm } from "./fingerprint";
 import type { CityData } from "./types";
-import { boundsAround, hexFeatures, walkArea, zoneFeatures } from "./geo";
+import { boundsAround, FLY_KM, flightMs, hexFeatures, metersPerPixel, sameScaleZoom, walkArea, zoneFeatures } from "./geo";
 
 describe("boundsAround", () => {
   it("pads a box by the same distance in every direction", () => {
@@ -63,5 +63,43 @@ describe("map geometry", () => {
     expect(fc.features).toHaveLength(1);
     expect(shapes(fc.features[0].geometry)).toHaveLength(2);
     expect(zoneFeatures(city, { closest: [], similar: [] }).features).toHaveLength(0);
+  });
+});
+
+describe("same scale", () => {
+  it("meters per pixel match MapLibre's 512-pixel tiles", () => {
+    expect(metersPerPixel(0, 0)).toBeCloseTo(78271.517, 2);
+    expect(metersPerPixel(1, 0)).toBeCloseTo(metersPerPixel(0, 0) / 2, 6);
+    expect(metersPerPixel(13, 60)).toBeCloseTo(metersPerPixel(13, 0) / 2, 6);
+  });
+
+  it.each([
+    ["Berlin to Lisbon", 52.5, 38.7],
+    ["Tokyo to Copenhagen", 35.7, 55.7],
+    ["Mexico City to Toronto", 19.4, 43.7],
+    ["the same city", 48.85, 48.85],
+  ])("%s: a block is as many pixels wide in both maps", (_, from, to) => {
+    for (const zoom of [11, 13.5, 15]) {
+      const z = sameScaleZoom(zoom, from, to);
+      expect(metersPerPixel(z, to)).toBeCloseTo(metersPerPixel(zoom, from), 6);
+    }
+  });
+
+  it("zooms in further toward the equator, where Mercator stretches least", () => {
+    expect(sameScaleZoom(13, 52.5, 38.7)).toBeGreaterThan(13);
+    expect(sameScaleZoom(13, 38.7, 52.5)).toBeLessThan(13);
+    expect(sameScaleZoom(13, 40, 40)).toBe(13);
+  });
+});
+
+describe("flights", () => {
+  it("take longer the farther they go, between two and four seconds", () => {
+    const kms = [FLY_KM, 100, 500, 1_000, 2_300, 9_000, 18_000];
+    const ms = kms.map(flightMs);
+    expect(ms).toEqual([...ms].sort((a, b) => a - b));
+    expect(Math.min(...ms)).toBe(2000);
+    expect(Math.max(...ms)).toBe(3800);
+    expect(flightMs(0)).toBe(2000);
+    expect(flightMs(2_300)).toBeGreaterThan(3000); // Berlin to Lisbon
   });
 });

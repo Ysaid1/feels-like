@@ -2,12 +2,16 @@ import maplibregl, { type GeoJSONSource, type MapGeoJSONFeature } from "maplibre
 import "maplibre-gl/dist/maplibre-gl.css";
 import { Protocol } from "pmtiles";
 import { useEffect, useRef, useState } from "react";
-import { ZONE } from "../lib/colors";
+import { placeFeatures, placeKeyOf, type MapPlace } from "../lib/around";
+import { OTHER_PLACE, ZONE } from "../lib/colors";
 import { loadWorld } from "../lib/data";
-import { bboxBounds, hexFeatures, walkArea, zoneFeatures } from "../lib/geo";
+import { distanceKm } from "../lib/fingerprint";
+import { bboxBounds, flightMs, FLY_KM, hexFeatures, walkArea, zoneFeatures } from "../lib/geo";
+import { placeLabels, type PinLabel } from "../lib/pins";
 import { CITY_ZOOM, loadBasemap, type Basemap } from "../lib/style";
 import type { CityData, IndexData } from "../lib/types";
 import type { Zones } from "../lib/zones";
+import { InsetMap, type InsetView } from "./InsetMap";
 
 let protocolAdded = false;
 function ensureProtocol() {
@@ -28,8 +32,17 @@ export interface MapMarker {
   id: string;
   n: string;
   center: [number, number];
+  /** What a screen reader hears, and the tooltip. */
   label: string;
+  /** The name and score shown beside the pin, when there's room. */
+  tag: string;
   selected: boolean;
+}
+
+/** One entry of the places key: what the original area is known for, and its dot color. */
+export interface PlaceKey {
+  label: string;
+  color: string;
 }
 
 export interface MapViewProps {
@@ -44,6 +57,14 @@ export interface MapViewProps {
   /** Walk-area outlines: the original area, the selected match… */
   areas: { cell: string; kind: "source" | "selected" }[];
   markers: MapMarker[];
+  /** Places and places to stay around the open match. */
+  places: MapPlace[];
+  /** The colors of the keyed places, for the legend. */
+  placeKey: PlaceKey[];
+  /** A place to emphasize (hovered in a card), as `name|lon`. */
+  highlight: string | null;
+  /** The original neighborhood, shown in a corner at the same scale. */
+  inset: InsetView | null;
   camera: Camera | null;
   tooltip: (i: number) => string;
   /** A hexagon was clicked, at this map zoom. */
@@ -61,6 +82,38 @@ const OVERTURE_CREDIT = '© <a href="https://overturemaps.org">Overture Maps Fou
 const EMPTY: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
 
 const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+const wideScreen = () => window.matchMedia?.("(min-width: 861px)").matches ?? true;
+
+/** A bed in a white rounded square, drawn once: the map's mark for places to stay. */
+function hotelIcon(): ImageData {
+  const s = 2;
+  const size = 18 * s;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const g = canvas.getContext("2d")!;
+  const r = 4 * s;
+  const [x, y, w, h] = [1.5 * s, 1.5 * s, 15 * s, 15 * s];
+  g.beginPath();
+  g.moveTo(x + r, y);
+  g.arcTo(x + w, y, x + w, y + h, r);
+  g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r);
+  g.arcTo(x, y, x + w, y, r);
+  g.closePath();
+  g.fillStyle = "#ffffff";
+  g.fill();
+  g.lineWidth = 1.5 * s;
+  g.strokeStyle = "#191919";
+  g.stroke();
+  g.fillStyle = "#191919";
+  g.fillRect(4.5 * s, 5 * s, 1.6 * s, 8.5 * s); // headboard
+  g.fillRect(4.5 * s, 10.2 * s, 9 * s, 1.8 * s); // mattress
+  g.fillRect(11.9 * s, 10.2 * s, 1.6 * s, 3.3 * s); // foot
+  g.beginPath();
+  g.arc(7.9 * s, 8.4 * s, 1.5 * s, 0, Math.PI * 2); // pillow
+  g.fill();
+  return g.getImageData(0, 0, size, size);
+}
 
 export function MapView(props: MapViewProps) {
   const container = useRef<HTMLDivElement>(null);
@@ -70,8 +123,18 @@ export function MapView(props: MapViewProps) {
   latest.current = props;
   const hovered = useRef<number | null>(null);
   const popup = useRef<maplibregl.Popup | null>(null);
-  const markerObjs = useRef<maplibregl.Marker[]>([]);
-  const [basemap, setBasemap] = useState<Basemap["kind"] | null>(null);
+  const markerObjs = useRef<{ id: string; marker: maplibregl.Marker; el: HTMLElement }[]>([]);
+  const placePopup = useRef<maplibregl.Popup | null>(null);
+  const hoveredPlace = useRef<number | null>(null);
+  const [base, setBase] = useState<Basemap | null>(null);
+  const basemap = base?.kind ?? null;
+  /** The main map's zoom and center latitude, for the same-scale inset. */
+  const [view, setView] = useState<{ zoom: number; lat: number } | null>(null);
+  const [wide, setWide] = useState(wideScreen);
+  const [flying, setFlying] = useState(false);
+  const [insetOpen, setInsetOpen] = useState(true);
+  const flight = useRef(0);
+  const pendingCamera = useRef<Camera | null>(null);
 
   // Create the map once, on whichever basemap answers.
   useEffect(() => {
@@ -89,8 +152,17 @@ export function MapView(props: MapViewProps) {
     };
   }, []);
 
+  // The inset only on screens wide enough to spare the room.
+  useEffect(() => {
+    const mq = window.matchMedia?.("(min-width: 861px)");
+    if (!mq) return;
+    const on = () => setWide(mq.matches);
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, []);
+
   function createMap(base: Basemap): maplibregl.Map {
-    setBasemap(base.kind);
+    setBase(base);
     const before = base.beforeId;
     const map = new maplibregl.Map({
       container: container.current!,
@@ -114,6 +186,7 @@ export function MapView(props: MapViewProps) {
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
     mapRef.current = map;
     popup.current = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 10, className: "map-tip", maxWidth: "260px" });
+    placePopup.current = new maplibregl.Popup({ closeButton: true, closeOnClick: true, offset: 10, className: "map-tip map-place", maxWidth: "260px" });
 
     map.once("idle", () => {
       const attrib = container.current?.querySelector(".maplibregl-ctrl-attrib.maplibregl-compact");
@@ -133,6 +206,8 @@ export function MapView(props: MapViewProps) {
       map.addSource("zones", { type: "geojson", data: EMPTY });
       map.addSource("areas", { type: "geojson", data: EMPTY });
       map.addSource("hover-area", { type: "geojson", data: EMPTY });
+      map.addSource("places", { type: "geojson", data: EMPTY, attribution: OVERTURE_CREDIT });
+      map.addImage("hotel", hotelIcon(), { pixelRatio: 2 });
       map.addSource("cities", {
         type: "geojson",
         attribution: OVERTURE_CREDIT,
@@ -235,6 +310,47 @@ export function MapView(props: MapViewProps) {
         },
         before,
       );
+      // What's around the open match: every example place as a dot, the ones
+      // behind what the original is known for in their key color, on top;
+      // places to stay as a bed icon. Above the street names, so none hides.
+      map.addLayer({
+        id: "place-dots",
+        type: "circle",
+        source: "places",
+        minzoom: 11,
+        filter: ["!", ["get", "hotel"]],
+        layout: { "circle-sort-key": ["case", ["get", "keyed"], 1, 0] },
+        paint: {
+          "circle-color": ["case", ["get", "keyed"], ["get", "color"], OTHER_PLACE],
+          "circle-radius": [
+            "interpolate",
+            ["linear"],
+            ["zoom"],
+            11,
+            ["case", ["get", "keyed"], 2.5, 1.5],
+            14,
+            ["case", ["get", "keyed"], 4.5, 3],
+            16,
+            ["case", ["get", "keyed"], 6.5, 4.5],
+          ],
+          "circle-stroke-color": ["case", ["boolean", ["feature-state", "hover"], false], "#191919", "#ffffff"],
+          "circle-stroke-width": ["case", ["boolean", ["feature-state", "hover"], false], 2.5, 1.25],
+        },
+      });
+      map.addLayer({
+        id: "place-hotels",
+        type: "symbol",
+        source: "places",
+        minzoom: 12.5,
+        filter: ["get", "hotel"],
+        layout: {
+          "icon-image": "hotel",
+          "icon-size": ["interpolate", ["linear"], ["zoom"], 12.5, 0.6, 14, 0.85, 16, 1.1],
+          "icon-allow-overlap": true,
+          "icon-ignore-placement": true,
+        },
+        paint: { "icon-opacity": ["case", ["boolean", ["feature-state", "hover"], false], 1, 0.92] },
+      });
       map.addLayer({
         id: "city-dots",
         type: "circle",
@@ -295,17 +411,64 @@ export function MapView(props: MapViewProps) {
         );
       };
 
-      map.on("mousemove", "hex-fill", (e) => {
-        const f = e.features?.[0] as MapGeoJSONFeature | undefined;
-        const i = f ? Number(f.id) : null;
+      const setPlaceHover = (id: number | null) => {
+        if (hoveredPlace.current !== null && hoveredPlace.current !== id) {
+          map.setFeatureState({ source: "places", id: hoveredPlace.current }, { hover: false });
+        }
+        hoveredPlace.current = id;
+        if (id !== null) map.setFeatureState({ source: "places", id }, { hover: true });
+      };
+      const PLACE_LAYERS = ["place-dots", "place-hotels"];
+      const placeAt = (point: maplibregl.PointLike) =>
+        map.getLayer("place-dots") ? (map.queryRenderedFeatures(point, { layers: PLACE_LAYERS })[0] as MapGeoJSONFeature | undefined) : undefined;
+
+      // One handler, so a place under the pointer wins over the hexagon under it.
+      map.on("mousemove", (e) => {
+        const place = placeAt(e.point);
+        if (place) {
+          if (hovered.current !== null) setHover(null);
+          setPlaceHover(Number(place.id));
+          map.getCanvas().style.cursor = "pointer";
+          popup.current?.setLngLat(e.lngLat).setText(`${place.properties.name} · ${place.properties.kind}`).addTo(map);
+          return;
+        }
+        if (hoveredPlace.current !== null) {
+          setPlaceHover(null);
+          popup.current?.remove();
+          map.getCanvas().style.cursor = "";
+        }
+        const hex = map.getLayer("hex-fill") ? (map.queryRenderedFeatures(e.point, { layers: ["hex-fill"] })[0] as MapGeoJSONFeature | undefined) : undefined;
+        const i = hex ? Number(hex.id) : null;
         if (i !== hovered.current) setHover(i, e.lngLat);
         else if (i !== null) popup.current?.setLngLat(e.lngLat);
       });
-      map.on("mouseleave", "hex-fill", () => setHover(null));
+      map.getCanvas().addEventListener("mouseleave", () => {
+        setHover(null);
+        setPlaceHover(null);
+      });
       map.on("mouseenter", "city-hit", () => (map.getCanvas().style.cursor = "pointer"));
       map.on("mouseleave", "city-hit", () => (map.getCanvas().style.cursor = ""));
 
       map.on("click", (e) => {
+        const place = placeAt(e.point);
+        if (place) {
+          const { name, kind, url } = place.properties as { name: string; kind: string; url: string };
+          const box = document.createElement("div");
+          const title = document.createElement("strong");
+          title.textContent = name;
+          const sub = document.createElement("div");
+          sub.className = "map-place-kind";
+          sub.textContent = kind;
+          const link = document.createElement("a");
+          link.href = url;
+          link.target = "_blank";
+          link.rel = "noreferrer";
+          link.textContent = kind === "hotel" ? "See this place ↗" : "Open in Google Maps ↗";
+          box.append(title, sub, link);
+          popup.current?.remove();
+          placePopup.current?.setLngLat((place.geometry as GeoJSON.Point).coordinates as [number, number]).setDOMContent(box).addTo(map);
+          return;
+        }
         const dots = map.queryRenderedFeatures(e.point, { layers: ["city-hit", "city-names"] });
         if (dots.length) {
           // Targets overlap where cities are close (San Francisco / Los Angeles
@@ -339,6 +502,18 @@ export function MapView(props: MapViewProps) {
         onViewCity(slug ?? null);
       };
       map.on("moveend", reportView);
+
+      // Keep pin labels clear of each other, and the inset at the same scale.
+      let frame = 0;
+      map.on("move", () => {
+        if (frame) return;
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          layoutPins();
+          setView({ zoom: map.getZoom(), lat: map.getCenter().lat });
+        });
+      });
+      setView({ zoom: map.getZoom(), lat: map.getCenter().lat });
       setReady(true);
     });
     return map;
@@ -372,34 +547,110 @@ export function MapView(props: MapViewProps) {
     });
   }, [ready, areasKey]);
 
-  // Numbered markers for the best matches.
+  // Places around the open match.
+  const placesKey = props.places.map(placeKeyOf).join("\n") + props.places.map((p) => p.color).join();
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!ready || !map) return;
+    hoveredPlace.current = null;
+    placePopup.current?.remove();
+    (map.getSource("places") as GeoJSONSource).setData(mode === "results" ? placeFeatures(latest.current.places) : EMPTY);
+  }, [ready, placesKey, mode]);
+
+  // A place pointed at in a card lights up on the map, with its name beside it.
+  const { highlight } = props;
+  const namedFromCard = useRef(false);
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!ready || !map) return;
+    const id = highlight ? latest.current.places.findIndex((p) => placeKeyOf(p) === highlight) : -1;
+    if (hoveredPlace.current !== null) map.setFeatureState({ source: "places", id: hoveredPlace.current }, { hover: false });
+    hoveredPlace.current = id >= 0 ? id : null;
+    const place = id >= 0 ? latest.current.places[id] : null;
+    if (place) {
+      map.setFeatureState({ source: "places", id }, { hover: true });
+      popup.current?.setLngLat([place.lon, place.lat]).setText(`${place.name} · ${place.kind}`).addTo(map);
+    } else if (namedFromCard.current) {
+      popup.current?.remove();
+    }
+    namedFromCard.current = place !== null;
+  }, [ready, highlight, placesKey]);
+
+  // Numbered markers for the best matches, each with its name and score.
   const markersKey = JSON.stringify(props.markers);
   useEffect(() => {
     const map = mapRef.current;
     if (!ready || !map) return;
-    for (const m of markerObjs.current) m.remove();
+    for (const m of markerObjs.current) m.marker.remove();
     markerObjs.current = latest.current.markers.map((m) => {
       const el = document.createElement("button");
       el.type = "button";
-      el.className = `pin${m.selected ? " pin-selected" : ""}`;
+      el.className = `pin pin-marker${m.selected ? " pin-selected" : ""}${m.n === "•" ? " pin-own" : ""}`;
       el.textContent = m.n;
       el.setAttribute("aria-label", m.label);
       el.title = m.label;
+      const tag = document.createElement("span");
+      tag.className = "pin-tag";
+      tag.setAttribute("aria-hidden", "true");
+      tag.textContent = m.tag;
+      el.append(tag);
       el.addEventListener("click", (ev) => {
         ev.stopPropagation();
         latest.current.onMarkerClick(m.id);
       });
-      return new maplibregl.Marker({ element: el }).setLngLat(m.center).addTo(map);
+      const marker = new maplibregl.Marker({ element: el }).setLngLat(m.center).addTo(map);
+      return { id: m.id, marker, el };
     });
+    layoutPins();
   }, [ready, markersKey]);
 
-  // Camera moves, once per distinct request.
+  /** Put each pin's label where it fits: the open match first, then 1, 2, 3. */
+  function layoutPins() {
+    const map = mapRef.current;
+    if (!map) return;
+    const canvas = map.getCanvas();
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    const order = [...markerObjs.current].sort((a, b) => Number(b.el.classList.contains("pin-selected")) - Number(a.el.classList.contains("pin-selected")));
+    const pins: PinLabel[] = order.map(({ id, marker, el }) => {
+      const p = map.project(marker.getLngLat());
+      const tag = el.querySelector<HTMLElement>(".pin-tag")!;
+      return { id, x: p.x, y: p.y, w: tag.offsetWidth, h: tag.offsetHeight };
+    });
+    const sides = placeLabels(pins, { w, h });
+    for (const { id, el } of markerObjs.current) el.dataset.tag = sides[id];
+  }
+
+  // Camera moves, once per distinct request. A long move from one city to
+  // another flies over the globe; anything asked for mid-flight waits for it.
   const cameraKey = props.camera?.key;
   useEffect(() => {
     const map = mapRef.current;
     const cam = latest.current.camera;
     if (!ready || !map || !cam) return;
+    moveCamera(map, cam);
+  }, [ready, cameraKey]);
+
+  function moveCamera(map: maplibregl.Map, cam: Camera) {
     const animate = !reducedMotion();
+    const target =
+      cam.kind === "bounds"
+        ? map.cameraForBounds(bboxBounds(cam.bounds), { padding: 40, maxZoom: cam.maxZoom ?? 14 })
+        : cam.kind === "point"
+          ? { center: cam.center, zoom: cam.zoom }
+          : null;
+    const from = map.getCenter();
+    const to = target?.center ? maplibregl.LngLat.convert(target.center) : null;
+    const km = to ? distanceKm([from.lng, from.lat], [to.lng, to.lat]) : 0;
+    if (flight.current && to && km < FLY_KM) {
+      // Close to where the flight is heading: wait for it to land.
+      pendingCamera.current = cam;
+      return;
+    }
+    if (animate && to && target?.zoom !== undefined && km >= FLY_KM && map.getZoom() >= 8) {
+      flyOver(map, to, target.zoom, km);
+      return;
+    }
     if (cam.kind === "bounds") {
       map.fitBounds(bboxBounds(cam.bounds), { padding: 40, maxZoom: cam.maxZoom ?? 14, animate, duration: 1200 });
     } else if (cam.kind === "point") {
@@ -413,11 +664,51 @@ export function MapView(props: MapViewProps) {
         { padding: 30, animate },
       );
     }
-  }, [ready, cameraKey]);
+  }
+
+  function flyOver(map: maplibregl.Map, to: maplibregl.LngLat, zoom: number, km: number) {
+    const id = ++flight.current;
+    pendingCamera.current = null;
+    map.setProjection({ type: "globe" });
+    setFlying(true);
+    map.flyTo({ center: to, zoom, duration: flightMs(km), curve: 1.6, essential: false });
+    // Registered after flyTo: interrupting an earlier flight ends that one, not this.
+    map.once("moveend", () => {
+      if (id !== flight.current) return; // a newer flight took over
+      flight.current = 0;
+      map.setProjection({ type: "mercator" });
+      setFlying(false);
+      const next = pendingCamera.current;
+      pendingCamera.current = null;
+      if (next) moveCamera(map, next);
+    });
+  }
+
 
   return (
     <div className="map-wrap">
-      <div ref={container} className="map" data-testid="map" data-ready={ready ? "1" : "0"} data-basemap={basemap ?? ""} />
+      <div
+        ref={container}
+        className="map"
+        data-testid="map"
+        data-ready={ready ? "1" : "0"}
+        data-basemap={basemap ?? ""}
+        data-flying={flying ? "1" : "0"}
+        data-places={mode === "results" ? props.places.filter((p) => !p.hotel).length : 0}
+        data-stays={mode === "results" ? props.places.filter((p) => p.hotel).length : 0}
+        data-zoom={view ? view.zoom.toFixed(3) : ""}
+        data-lat={view ? view.lat.toFixed(4) : ""}
+      />
+      {mode === "results" && props.inset && base && view && wide && !flying && (
+        <InsetMap
+          base={base}
+          view={props.inset}
+          mainZoom={view.zoom}
+          mainLat={view.lat}
+          open={insetOpen}
+          onToggle={() => setInsetOpen((o) => !o)}
+        />
+      )}
       {props.legendTitle && mode === "results" && (
         <div className="legend" aria-label="Map legend">
           <div className="legend-title">{props.legendTitle}</div>
@@ -434,6 +725,27 @@ export function MapView(props: MapViewProps) {
           <div className="legend-pins">
             <span className="pin pin-static">1</span> Top picks, numbered
           </div>
+          {props.places.length > 0 && (
+            <div className="legend-places">
+              <div className="legend-sub">Around the open match</div>
+              <ul className="legend-dots">
+                {props.placeKey.map((k) => (
+                  <li key={k.label}>
+                    <span className="dot" style={{ background: k.color }} aria-hidden="true" />
+                    {k.label}
+                  </li>
+                ))}
+                <li>
+                  <span className="dot dot-other" aria-hidden="true" />
+                  {props.placeKey.length ? "Other places" : "Places"}
+                </li>
+                <li>
+                  <span className="bed" aria-hidden="true" />
+                  Places to stay
+                </li>
+              </ul>
+            </div>
+          )}
         </div>
       )}
       {mode === "pick" && city && (
