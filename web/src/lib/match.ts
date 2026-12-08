@@ -108,6 +108,9 @@ export interface RankResult {
   top: Match[];
 }
 
+/** When searching the original area's own city, skip anything this close to it. */
+export const AVOID_KM = 2;
+
 export interface RankOptions {
   /** How many areas to return. */
   count?: number;
@@ -125,7 +128,7 @@ export interface RankOptions {
  * different parts of town rather than neighboring hexagons of one street.
  */
 export function rank(source: Fingerprint, dest: CityData, w: Weights, opts: RankOptions = {}): RankResult {
-  const { count = 3, minKm = 1.5, avoid = null, avoidKm = 2 } = opts;
+  const { count = 3, minKm = 1.5, avoid = null, avoidKm = AVOID_KM } = opts;
   const fps = fingerprints(dest);
   const n = fps.length;
   const scores = new Float32Array(n);

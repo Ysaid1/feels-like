@@ -2,9 +2,9 @@
 
 **Pick a neighborhood you love, pick a city you're going to, and Feels Like shows you which parts of that city feel the same, why, and where to stay there.**
 
-![Kreuzberg compared with Lisbon: a similarity heatmap with the three closest matches, each with reasons, real counts, example places and hotels nearby](docs/screenshot-desktop.png)
+![Kreuzberg compared with Lisbon: the closest areas outlined on a street map, the three top matches numbered, each with reasons, real counts, example places and hotels nearby](docs/screenshot-desktop.png)
 
-**Live:** _https://ysaid1.github.io/feels-like/_ · 20 cities · built entirely on [Overture Maps](https://overturemaps.org) open data (release `2026-11-18.0`)
+**Live:** _https://ysaid1.github.io/feels-like/_ · 20 cities · matching built entirely on [Overture Maps](https://overturemaps.org) open data (release `2026-11-18.0`)
 
 ---
 
@@ -39,7 +39,8 @@ The result becomes a % score. The app then explains each match in plain words, u
 - **Street-level places only.** Overture's places include lots of registry-sourced offices, clinics and B2B listings, unevenly by country: in our London box only 52% of places have confidence ≥ 0.6, against 82% in Tokyo. I keep confidence ≥ 0.6, open places only, deduplicated, in categories a visitor would notice. Offices, health and professional services are out.
 - **Within-city percentiles.** This makes cities with uneven coverage comparable. It also means "busy" is relative: the busiest part of Copenhagen is not Midtown.
 - **Names are approximate.** Overture's neighborhood _areas_ are patchy, but its neighborhood _points_ are rich, so each hexagon takes the name of the nearest weighted point. Districts beat tiny micro-neighborhoods, and noisy names are filtered out: single squares, housing blocks, community boards.
-- **Self-hosted basemap cut from Overture's own tiles.** It is pruned at the protobuf level to the few layers the style draws, 8 MB for all 20 cities (zoom 10–13). That means no API keys, no third-party tiles and all-Overture data. The cost: no buildings and few labels.
+- **Outlines, not a heatmap.** The first version shaded every hexagon by score, and the city disappeared under a wall of blue. The map now outlines only the areas worth a look: _closest_ (within 5 points of the best) and _also similar_ (within 12, reaching down to the weakest numbered pick, never more than 8% of the city), as soft fills with crisp edges, merged into shapes rather than drawn cell by cell. Pointing at any spot still shows its score, and one checkbox in the legend brings back the full shading.
+- **A street map from OpenStreetMap, with an all-Overture fallback.** The first version drew a basemap cut from Overture's own tiles (pruned at the protobuf level to 8 MB for all 20 cities). It needed no keys, but it had no buildings and few street names, so you couldn't tell where a match actually was. The default is now OpenFreeMap's Positron (free, no API key, OpenStreetMap data). If it doesn't answer within 6 seconds, the app switches to the Overture extract, which still ships with it. An outage costs detail, not the app, and an end-to-end test blocks OpenFreeMap to prove it. Everything the matching uses is Overture.
 - **Pinned to release `2026-11-18.0`** for reproducibility. The next quarterly release (`2026-12-16.0`) carries breaking schema changes.
 - **Deliberately cut:** rent and prices, safety, noise, opening hours, reviews (none of these are in Overture, and the app says so); booking (hotels link out); accounts and saved lists (a shareable URL covers sharing instead); a dark theme.
 
@@ -51,7 +52,7 @@ The result becomes a % score. The app then explains each match in plain words, u
 
 1. **A neighborhood you love.** Search one of about 4,400 named neighborhoods (accents optional), tap a well-known one, or zoom into any city and click a spot.
 2. **Where are you going?** Pick a city, or "Elsewhere in <same city>" if you're moving.
-3. **Read the matches.** You get a heatmap of the whole city plus the three closest areas. Each comes with what's shared (✓), what's different (≠), counts within a 10-minute walk, example places and hotels a few minutes away. Tap **What matters most?** (Cafés, Food, Nightlife…) to re-rank. Click anywhere on the map to see how that spot compares. **Copy link** shares the exact view.
+3. **Read the matches.** The map frames the three closest areas, numbered, with every similar part of town outlined. Each comes with what's shared (✓), what's different (≠), counts within a 10-minute walk, example places and hotels a few minutes away. Tap **What matters most?** (Cafés, Food, Nightlife…) to re-rank. Click anywhere on the map to see how that spot compares. **Copy link** shares the exact view.
 
 ## Repository
 
@@ -62,11 +63,12 @@ pipeline/            Python: Overture → the static files the app reads
   groups.py          Overture basic_category → 16 place groups
   fetch.py           1. bbox-filtered Parquet slices per city (places, parks, transit, neighborhoods)
   build_cities.py    2. per-hexagon fingerprints, names, example places, lodging → web/public/data
-  extract_basemap.py 3. pruned extract of Overture's PMTiles → basemap.pmtiles
-  extract_world.py   4. simplified country outlines for the zoomed-out view → world.json
+  extract_basemap.py 3. pruned extract of Overture's PMTiles → basemap.pmtiles (the fallback street map)
+  extract_world.py   4. simplified country outlines for the fallback's zoomed-out view → world.json
   tests/             pytest: names, dedupe, labels, percentiles, tile pruning, ring decoding
 web/                 Vite + React + TypeScript + MapLibre GL + h3-js
-  src/lib/           matching (match.ts), explanations (explain.ts), decoding, search, URL state
+  src/lib/           matching (match.ts), explanations (explain.ts), map zones (zones.ts),
+                     basemap + fallback (style.ts), decoding, search, URL state
   src/components/    MapView, SearchBox, MatchCard
   src/lib/*.test.ts  Vitest: unit tests + sanity tests on the real data
   e2e/               Playwright: user flows on desktop and phone, plus an axe accessibility scan
@@ -91,7 +93,7 @@ make data      # fetch → build_cities → extract_basemap → extract_world
 Tests:
 
 ```sh
-make test      # pytest (43) + type-check + Vitest (101, incl. real-data sanity checks)
+make test      # pytest (43) + type-check + Vitest (124, incl. real-data sanity checks)
 make e2e       # Playwright on desktop + phone against a production build
 cd web && npm run eval                       # print famous neighborhoods' twins across cities
 BASE_URL=https://ysaid1.github.io/feels-like/ npx playwright test   # against the live site
@@ -101,4 +103,6 @@ If DuckDB can't download its extensions (for example behind a proxy), set `DUCKD
 
 ## Data and credits
 
-Places, land use, transportation, infrastructure, divisions and base tiles come from the **Overture Maps Foundation**, release `2026-11-18.0`, which includes data © OpenStreetMap contributors (ODbL) and other sources under their licenses. See [Overture's attribution guide](https://docs.overturemaps.org/attribution/).
+Places, land use, transportation, infrastructure, divisions and the fallback base tiles come from the **Overture Maps Foundation**, release `2026-11-18.0`, which includes data © OpenStreetMap contributors (ODbL) and other sources under their licenses. See [Overture's attribution guide](https://docs.overturemaps.org/attribution/).
+
+The street map is [OpenFreeMap](https://openfreemap.org)'s Positron style: © [OpenMapTiles](https://www.openmaptiles.org/), data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors.

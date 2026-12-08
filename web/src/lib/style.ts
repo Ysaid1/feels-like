@@ -2,11 +2,18 @@ import type { LayerSpecification, StyleSpecification } from "maplibre-gl";
 import { assetUrl } from "./data";
 
 /**
- * A quiet, grey basemap so the blue similarity heatmap is the only color that
- * carries meaning. Streets, water and parks come from our extract of
- * Overture's own tiles (pipeline/extract_basemap.py); the zoomed-out world
- * is Overture's country land areas (pipeline/extract_world.py).
+ * Two basemaps, both quiet and grey so the blue match zones are the only color
+ * that carries meaning:
+ *
+ *  - OpenFreeMap's "Positron" (OpenStreetMap data, free, no key): buildings,
+ *    street names and neighborhood names, so you can tell where you are.
+ *  - A fallback cut from Overture's own tiles (pipeline/extract_basemap.py)
+ *    and country outlines (pipeline/extract_world.py), served with the app,
+ *    used if OpenFreeMap can't be reached. Streets, water, parks and district
+ *    names only, but the app keeps working.
  */
+export const OPENFREEMAP_STYLE = "https://tiles.openfreemap.org/styles/positron";
+
 export const INK = {
   land: "#f4f3ef",
   ocean: "#dfe4e7",
@@ -43,7 +50,8 @@ function nameLayer(id: string, subtype: string, minzoom: number): LayerSpecifica
   };
 }
 
-export function buildStyle(): StyleSpecification {
+/** The self-hosted fallback style, from Overture data. */
+export function overtureStyle(): StyleSpecification {
   const tiles = `pmtiles://${assetUrl("data/basemap.pmtiles")}`;
   const glyphs = `${assetUrl("fonts/")}{fontstack}/{range}.pbf`;
   const roadWidth = (minor: number, major: number) =>
@@ -139,5 +147,75 @@ export function buildStyle(): StyleSpecification {
   };
 }
 
-/** Layer id the app's own layers are inserted below, so names stay on top. */
-export const BEFORE_LABELS = "names";
+export interface Basemap {
+  kind: "openfreemap" | "overture";
+  style: StyleSpecification;
+  /** The app's own fills and outlines go below this layer, so the basemap's labels stay readable on top. */
+  beforeId: string | undefined;
+  /** A font the style's glyph server has, for the app's own labels. */
+  font: string;
+}
+
+export function firstSymbolLayer(style: StyleSpecification): string | undefined {
+  return style.layers.find((l) => l.type === "symbol")?.id;
+}
+
+/** Positron's own city names, which would duplicate our 20 city dots when zoomed out. */
+const CITY_LABELS = new Set(["label_city", "label_city_capital"]);
+/** Country names land on top of our dots at world zoom ("Denm●rk"); they return at continent zoom. */
+const COUNTRY_LABELS = /^label_country_/;
+const COUNTRY_ZOOM = 3;
+
+/**
+ * Small changes to Positron:
+ *
+ *  - When zoomed out, the world map is a picker for our 20 cities, so only
+ *    their names show; countries appear from continent zoom, other cities'
+ *    names once you are in a city.
+ *  - Road shields test a number many roads don't have, which logs a warning
+ *    per road; they check that it exists first.
+ *  - Sources no layer uses (a shaded-relief raster) are dropped so they never load.
+ */
+export function adaptPositron(style: StyleSpecification): StyleSpecification {
+  const used = new Set(style.layers.map((l) => ("source" in l ? l.source : null)));
+  const layers = style.layers.map((l): LayerSpecification => {
+    if (CITY_LABELS.has(l.id)) return { ...l, minzoom: Math.max(l.minzoom ?? 0, CITY_ZOOM) };
+    if (COUNTRY_LABELS.test(l.id)) return { ...l, minzoom: Math.max(l.minzoom ?? 0, COUNTRY_ZOOM) };
+    if ("filter" in l && Array.isArray(l.filter) && l.filter[0] === "all" && JSON.stringify(l.filter).includes('["get","ref_length"]')) {
+      return { ...l, filter: ["all", ["has", "ref_length"], ...l.filter.slice(1)] } as LayerSpecification;
+    }
+    return l;
+  });
+  return {
+    ...style,
+    sources: Object.fromEntries(Object.entries(style.sources).filter(([id]) => used.has(id))),
+    layers,
+  };
+}
+
+export function overtureBasemap(): Basemap {
+  return { kind: "overture", style: overtureStyle(), beforeId: "names", font: "Noto Sans Medium" };
+}
+
+/**
+ * Fetch the OpenFreeMap style, or fall back to the self-hosted one if it
+ * fails or takes too long: a third-party outage should cost detail, not the
+ * app.
+ */
+export async function loadBasemap(opts: { fetch?: typeof fetch; timeoutMs?: number } = {}): Promise<Basemap> {
+  const get = opts.fetch ?? globalThis.fetch.bind(globalThis);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 6000);
+  try {
+    const res = await get(OPENFREEMAP_STYLE, { signal: ctrl.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const raw = (await res.json()) as StyleSpecification;
+    if (raw?.version !== 8 || !Array.isArray(raw.layers) || !raw.layers.length) throw new Error("not a style");
+    const style = adaptPositron(raw);
+    return { kind: "openfreemap", style, beforeId: firstSymbolLayer(style), font: "Noto Sans Bold" };
+  } catch {
+    return overtureBasemap();
+  } finally {
+    clearTimeout(timer);
+  }
+}

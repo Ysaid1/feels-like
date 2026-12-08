@@ -8,16 +8,18 @@ import {
   areaLabel,
   cellCenter,
   cellIndex,
+  distanceKm,
   fingerprints,
   nearbyStays,
   nearestCell,
   notablePlaces,
 } from "./lib/fingerprint";
-import { inBBox } from "./lib/geo";
-import { FOCUS, FOCUS_IDS, rank, weightsFor, type FocusId } from "./lib/match";
+import { boundsAround, inBBox } from "./lib/geo";
+import { AVOID_KM, FOCUS, FOCUS_IDS, rank, weightsFor, type FocusId } from "./lib/match";
 import { buildEntries, type SearchEntry } from "./lib/search";
 import type { CityData, IndexData } from "./lib/types";
 import { EMPTY, parseHash, toHash, type ViewState } from "./lib/url";
+import { zones } from "./lib/zones";
 
 /** The well-known neighborhoods offered as one-click starting points. */
 const FEATURED = ["Williamsburg", "Shoreditch", "Le Marais", "Kreuzberg", "Shimokitazawa", "Mission District", "Roma Norte", "Gràcia"];
@@ -38,6 +40,8 @@ export default function App() {
   const [camera, setCamera] = useState<Camera | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  /** Bumped to ask for the matches to be framed again, even if they are unchanged. */
+  const [frameReq, setFrameReq] = useState(0);
   const resultsRef = useRef<HTMLElement>(null);
   /** Opened from a shared link: show the matches first on small screens. */
   const fromLink = useRef(false);
@@ -137,7 +141,28 @@ export default function App() {
     return rank(srcFp, destCity, weights, { avoid: sameCity ? srcCenter : null });
   }, [srcFp, destCity, weights, fromCity, srcCenter]);
 
+  // The parts of the destination worth a look, outlined on the map.
+  const highlight = useMemo(() => {
+    if (!result || !destCity || !result.top.length) return null;
+    const near = destCity.slug === fromCity ? srcCenter : null;
+    return zones(result.scores, result.top[0].score, {
+      floor: result.top[result.top.length - 1].score,
+      exclude: near ? (i) => distanceKm(near, cellCenter(destCity, i)) < AVOID_KM : undefined,
+    });
+  }, [result, destCity, fromCity, srcCenter]);
+
   const showResults = Boolean(view.from && view.to && !picking);
+
+  // Once the matches are known, frame them (with room for their 10-minute
+  // walks) rather than the whole city; again whenever they change or a city
+  // is chosen again.
+  const framed = useRef("");
+  const frameKey = `${frameReq}|${result?.top.map((m) => m.index).join() ?? ""}`;
+  useEffect(() => {
+    if (!showResults || !result?.top.length || framed.current === frameKey) return;
+    framed.current = frameKey;
+    setCamera(cam({ kind: "bounds", bounds: boundsAround(result.top.map((m) => m.center), 0.9), maxZoom: 14 }));
+  }, [showResults, result, frameKey]);
   const mapMode = showResults ? "results" : "pick";
   const pickCity = (viewCity && cities[viewCity]) || srcCity;
   const mapCity = showResults ? destCity : pickCity;
@@ -184,11 +209,13 @@ export default function App() {
       if (!index) return;
       setView((v) => ({ ...v, to: slug }));
       setPicking(false);
-      setCamera(cam({ kind: "bounds", bounds: index.cities[slug].bbox, maxZoom: 12.5 }));
+      setFrameReq((n) => n + 1);
+      // Show the city while its data loads; the matches are framed once known.
+      if (!cities[slug]) setCamera(cam({ kind: "bounds", bounds: index.cities[slug].bbox, maxZoom: 12.5 }));
       // On small screens the results are below the fold.
       requestAnimationFrame(() => resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
     },
-    [index],
+    [index, cities],
   );
 
   const toggleFocus = (f: FocusId | null) =>
@@ -526,7 +553,9 @@ export default function App() {
             </p>
           </details>
           <p className="credit">
-            Data © <a href="https://overturemaps.org">Overture Maps Foundation</a> and OpenStreetMap contributors.
+            Places © <a href="https://overturemaps.org">Overture Maps Foundation</a>. Street map ©{" "}
+            <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, via{" "}
+            <a href="https://openfreemap.org">OpenFreeMap</a>.
           </p>
         </footer>
       </aside>
@@ -538,6 +567,7 @@ export default function App() {
             city={mapCity}
             mode={mapMode}
             scores={showResults && result ? result.scores : null}
+            zones={showResults ? highlight : null}
             areas={areas}
             markers={markers}
             camera={camera}

@@ -13,6 +13,22 @@ async function open(page: Page, hash = "") {
 
 const cards = (page: Page) => page.getByTestId("match-card");
 
+/** Every numbered pin is inside the visible map, once the camera settles. */
+async function expectPinsInView(page: Page) {
+  const pins = page.getByRole("button", { name: /^Match \d:/ });
+  await expect(pins).toHaveCount(3);
+  await expect(async () => {
+    const map = (await page.getByTestId("map").boundingBox())!;
+    for (const pin of await pins.all()) {
+      const b = (await pin.boundingBox())!;
+      expect(b.x).toBeGreaterThanOrEqual(map.x);
+      expect(b.y).toBeGreaterThanOrEqual(map.y);
+      expect(b.x + b.width).toBeLessThanOrEqual(map.x + map.width);
+      expect(b.y + b.height).toBeLessThanOrEqual(map.y + map.height);
+    }
+  }).toPass({ timeout: 10_000 });
+}
+
 test("landing page explains itself and waits for a neighborhood", async ({ page }) => {
   const errors = await open(page);
   await expect(page.getByRole("heading", { name: "Feels Like", level: 1 })).toBeVisible();
@@ -73,6 +89,16 @@ test("a shared link opens straight to the results", async ({ page }) => {
   await expect(cards(page)).toHaveCount(3);
   await expect(page.getByRole("button", { name: "Lisbon", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByLabel("Map legend")).toContainText("Similarity to Kreuzberg");
+  await expectPinsInView(page);
+});
+
+test("the map comes back to the matches after adjusting the spot", async ({ page }) => {
+  await open(page, KREUZBERG_TO_LISBON);
+  await expectPinsInView(page);
+  await page.getByRole("button", { name: "Adjust the spot on the map" }).click();
+  await expect(page.getByRole("button", { name: /^Match \d:/ })).toHaveCount(0);
+  await page.getByRole("button", { name: "Show matches in Lisbon" }).click();
+  await expectPinsInView(page);
 });
 
 test("what-matters-most chips re-rank and are kept in the link", async ({ page }) => {
@@ -92,14 +118,35 @@ test("clicking the map shows how any spot compares", async ({ page, isMobile }) 
   test.skip(isMobile, "covered on desktop; the phone map is small");
   await open(page, KREUZBERG_TO_LISBON);
   await expect(cards(page)).toHaveCount(3);
-  await page.waitForTimeout(1500); // let the camera settle on Lisbon
-  const map = page.getByTestId("map");
-  const box = (await map.boundingBox())!;
-  await page.mouse.click(box.x + box.width * 0.62, box.y + box.height * 0.75);
+  await page.waitForTimeout(1500); // let the camera settle on the matches
+  // A spot a little west of match 1, in central Lisbon.
+  const pin = (await page.getByRole("button", { name: /^Match 1:/ }).boundingBox())!;
+  await page.mouse.click(pin.x - 60, pin.y + 10);
   await expect(cards(page)).toHaveCount(4);
   await expect(cards(page).first()).toContainText("The spot you clicked");
   await cards(page).first().getByRole("button", { name: "Remove the spot you clicked" }).click();
   await expect(cards(page)).toHaveCount(3);
+});
+
+test("the map outlines the best areas, and can shade every area instead", async ({ page, isMobile }) => {
+  test.skip(isMobile, "the phone legend stays small: no toggle");
+  await open(page, KREUZBERG_TO_LISBON);
+  const legend = page.getByLabel("Map legend");
+  await expect(legend).toContainText("Closest match");
+  await expect(legend).toContainText("Also similar");
+  await expect(page.getByRole("button", { name: /^Match \d:/ })).toHaveCount(3);
+  await legend.getByRole("checkbox", { name: "Shade every area by score" }).check();
+  await expect(legend).toContainText("more similar");
+  await expect(legend).not.toContainText("Closest match");
+});
+
+test("still works when the street map can't be reached", async ({ page }) => {
+  await page.route("https://tiles.openfreemap.org/**", (route) => route.abort());
+  const errors = await open(page, KREUZBERG_TO_LISBON);
+  await expect(page.getByTestId("map")).toHaveAttribute("data-basemap", "overture");
+  await expect(cards(page)).toHaveCount(3);
+  await expect(page.getByLabel("Map legend")).toContainText("Closest match");
+  expect(errors).toEqual([]);
 });
 
 test("broken links fall back gracefully", async ({ page }) => {

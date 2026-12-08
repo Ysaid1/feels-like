@@ -1,5 +1,6 @@
 import { cellsToMultiPolygon, cellToBoundary, gridDisk } from "h3-js";
 import type { CityData } from "./types";
+import type { Zones } from "./zones";
 
 /** How far "around here" reaches: the hexagon plus two rings (~10-minute walk). */
 export const WALK_RINGS = 2;
@@ -30,9 +31,38 @@ export function hexFeatures(city: CityData, scores: ArrayLike<number> | null): G
   };
 }
 
+/**
+ * The match zones as merged outlines (not hexagon by hexagon): the "similar"
+ * shape includes the "closest" one, so the two nest without gaps.
+ */
+export function zoneFeatures(city: CityData, z: Zones): GeoJSON.FeatureCollection {
+  const shape = (idx: number[]): GeoJSON.MultiPolygon => ({
+    type: "MultiPolygon",
+    coordinates: cellsToMultiPolygon(
+      idx.map((i) => city.cells[i]),
+      true,
+    ),
+  });
+  const features: GeoJSON.Feature[] = [];
+  const all = [...z.closest, ...z.similar];
+  if (all.length) features.push({ type: "Feature", properties: { tier: "similar" }, geometry: shape(all) });
+  if (z.closest.length) features.push({ type: "Feature", properties: { tier: "closest" }, geometry: shape(z.closest) });
+  return { type: "FeatureCollection", features };
+}
+
 /** Outline of the ~10-minute walk around a hexagon. */
 export function walkArea(cell: string): GeoJSON.MultiPolygon {
   return { type: "MultiPolygon", coordinates: cellsToMultiPolygon(gridDisk(cell, WALK_RINGS), true) };
+}
+
+/** A [west, south, east, north] box around some points, padded by `km` on every side. */
+export function boundsAround(points: [number, number][], km: number): [number, number, number, number] {
+  const lons = points.map((p) => p[0]);
+  const lats = points.map((p) => p[1]);
+  const [s, n] = [Math.min(...lats), Math.max(...lats)];
+  const dLat = km / 111.32;
+  const dLon = km / (111.32 * Math.cos((((s + n) / 2) * Math.PI) / 180));
+  return [Math.min(...lons) - dLon, s - dLat, Math.max(...lons) + dLon, n + dLat];
 }
 
 export function bboxBounds(b: [number, number, number, number]): [[number, number], [number, number]] {

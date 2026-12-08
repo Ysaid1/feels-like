@@ -1,12 +1,13 @@
 import maplibregl, { type GeoJSONSource, type MapGeoJSONFeature } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { Protocol } from "pmtiles";
-import { useEffect, useRef, useState } from "react";
-import { OPACITY_STOPS, SCORE_STOPS } from "../lib/colors";
+import { useEffect, useId, useRef, useState } from "react";
+import { OPACITY_STOPS, SCORE_STOPS, ZONE } from "../lib/colors";
 import { loadWorld } from "../lib/data";
-import { bboxBounds, hexFeatures, walkArea } from "../lib/geo";
-import { BEFORE_LABELS, CITY_ZOOM, buildStyle } from "../lib/style";
+import { bboxBounds, hexFeatures, walkArea, zoneFeatures } from "../lib/geo";
+import { CITY_ZOOM, loadBasemap, type Basemap } from "../lib/style";
 import type { CityData, IndexData } from "../lib/types";
+import type { Zones } from "../lib/zones";
 
 let protocolAdded = false;
 function ensureProtocol() {
@@ -38,6 +39,8 @@ export interface MapViewProps {
   /** "pick": choosing the neighborhood you love. "results": exploring matches. */
   mode: "pick" | "results";
   scores: Float32Array | null;
+  /** The areas to highlight in results mode. */
+  zones: Zones | null;
   /** Walk-area outlines: the original area, the selected match… */
   areas: { cell: string; kind: "source" | "selected" }[];
   markers: MapMarker[];
@@ -52,6 +55,10 @@ export interface MapViewProps {
   onViewCity: (slug: string | null) => void;
   legendTitle: string | null;
 }
+
+// Matches the start of the fallback basemap's credit, which MapLibre then shows once.
+const OVERTURE_CREDIT = '© <a href="https://overturemaps.org">Overture Maps Foundation</a>';
+const EMPTY: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
 
 const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
@@ -68,13 +75,32 @@ export function MapView(props: MapViewProps) {
   const hovered = useRef<number | null>(null);
   const popup = useRef<maplibregl.Popup | null>(null);
   const markerObjs = useRef<maplibregl.Marker[]>([]);
+  const [basemap, setBasemap] = useState<Basemap["kind"] | null>(null);
+  const [shadeAll, setShadeAll] = useState(false);
+  const shadeId = useId();
 
-  // Create the map once.
+  // Create the map once, on whichever basemap answers.
   useEffect(() => {
+    let cancelled = false;
+    let created: maplibregl.Map | null = null;
     ensureProtocol();
+    loadBasemap().then((base) => {
+      if (cancelled) return;
+      created = createMap(base);
+    });
+    return () => {
+      cancelled = true;
+      created?.remove();
+      mapRef.current = null;
+    };
+  }, []);
+
+  function createMap(base: Basemap): maplibregl.Map {
+    setBasemap(base.kind);
+    const before = base.beforeId;
     const map = new maplibregl.Map({
       container: container.current!,
-      style: buildStyle(),
+      style: base.style,
       bounds: [
         [-125, 15],
         [142, 58],
@@ -103,15 +129,19 @@ export function MapView(props: MapViewProps) {
 
     map.on("load", () => {
       const { index } = latest.current;
-      loadWorld()
-        .then((w) => (map.getSource("world") as GeoJSONSource | undefined)?.setData(w))
-        .catch(() => {}); // the zoomed-out outline is decoration; the app works without it
+      if (map.getSource("world")) {
+        loadWorld()
+          .then((w) => (map.getSource("world") as GeoJSONSource | undefined)?.setData(w))
+          .catch(() => {}); // the zoomed-out outline is decoration; the app works without it
+      }
 
-      map.addSource("hexes", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
-      map.addSource("areas", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
-      map.addSource("hover-area", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+      map.addSource("hexes", { type: "geojson", data: EMPTY, attribution: OVERTURE_CREDIT });
+      map.addSource("zones", { type: "geojson", data: EMPTY });
+      map.addSource("areas", { type: "geojson", data: EMPTY });
+      map.addSource("hover-area", { type: "geojson", data: EMPTY });
       map.addSource("cities", {
         type: "geojson",
+        attribution: OVERTURE_CREDIT,
         data: {
           type: "FeatureCollection",
           features: index.order.map((slug) => {
@@ -125,6 +155,20 @@ export function MapView(props: MapViewProps) {
         },
       });
 
+      // Match zones: soft fills under crisp outlines, the closest on top.
+      map.addLayer(
+        {
+          id: "zone-fill",
+          type: "fill",
+          source: "zones",
+          paint: {
+            "fill-color": ["match", ["get", "tier"], "closest", ZONE.closest.fill, ZONE.similar.fill],
+            "fill-opacity": ["match", ["get", "tier"], "closest", ZONE.closest.opacity, ZONE.similar.opacity],
+          },
+        },
+        before,
+      );
+      // Every hexagon, invisible unless shaded or hovered: the hover and click target.
       map.addLayer(
         {
           id: "hex-fill",
@@ -133,7 +177,20 @@ export function MapView(props: MapViewProps) {
           minzoom: 8,
           paint: { "fill-color": "#257de0", "fill-opacity": 0 },
         },
-        BEFORE_LABELS,
+        before,
+      );
+      map.addLayer(
+        {
+          id: "zone-line",
+          type: "line",
+          source: "zones",
+          layout: { "line-join": "round" },
+          paint: {
+            "line-color": ["match", ["get", "tier"], "closest", ZONE.closest.line, ZONE.similar.line],
+            "line-width": ["match", ["get", "tier"], "closest", 2, 1.25],
+          },
+        },
+        before,
       );
       map.addLayer(
         {
@@ -147,7 +204,7 @@ export function MapView(props: MapViewProps) {
             "line-opacity": ["case", ["boolean", ["feature-state", "hover"], false], 0.9, 0],
           },
         },
-        BEFORE_LABELS,
+        before,
       );
       map.addLayer(
         {
@@ -156,7 +213,7 @@ export function MapView(props: MapViewProps) {
           source: "hover-area",
           paint: { "line-color": "#191919", "line-width": 1.5, "line-dasharray": [2, 2], "line-opacity": 0.7 },
         },
-        BEFORE_LABELS,
+        before,
       );
       map.addLayer(
         {
@@ -165,7 +222,7 @@ export function MapView(props: MapViewProps) {
           source: "areas",
           paint: { "line-color": "#ffffff", "line-width": 5, "line-opacity": 0.85 },
         },
-        BEFORE_LABELS,
+        before,
       );
       map.addLayer(
         {
@@ -178,7 +235,7 @@ export function MapView(props: MapViewProps) {
             "line-dasharray": ["match", ["get", "kind"], "source", ["literal", [2, 1.5]], ["literal", [1, 0]]],
           },
         },
-        BEFORE_LABELS,
+        before,
       );
       map.addLayer({
         id: "city-dots",
@@ -207,7 +264,7 @@ export function MapView(props: MapViewProps) {
         maxzoom: CITY_ZOOM,
         layout: {
           "text-field": ["get", "name"],
-          "text-font": ["Noto Sans Medium"],
+          "text-font": [base.font],
           "text-size": 12,
           "text-offset": [0, 1.1],
           "text-anchor": "top",
@@ -286,36 +343,41 @@ export function MapView(props: MapViewProps) {
       map.on("moveend", reportView);
       setReady(true);
     });
-
-    return () => {
-      map.remove();
-      mapRef.current = null;
-    };
-  }, []);
+    return map;
+  }
 
   // Hexagons: data, and how they are painted in each mode.
-  const { city, scores, mode } = props;
+  const { city, scores, mode, zones } = props;
   useEffect(() => {
     const map = mapRef.current;
     if (!ready || !map) return;
     hovered.current = null;
     popup.current?.remove();
-    (map.getSource("hexes") as GeoJSONSource).setData(
-      city ? hexFeatures(city, scores) : { type: "FeatureCollection", features: [] },
-    );
-    if (mode === "results") {
+    (map.getSource("hexes") as GeoJSONSource).setData(city ? hexFeatures(city, scores) : EMPTY);
+  }, [ready, city, scores]);
+
+  const shading = mode === "results" && shadeAll;
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!ready || !map) return;
+    const hover = ["boolean", ["feature-state", "hover"], false];
+    if (shading) {
       map.setPaintProperty("hex-fill", "fill-color", interpolate(SCORE_STOPS));
       map.setPaintProperty("hex-fill", "fill-opacity", interpolate(OPACITY_STOPS));
     } else {
+      // Nothing painted until you point at it: the streets stay readable.
       map.setPaintProperty("hex-fill", "fill-color", "#257de0");
-      map.setPaintProperty("hex-fill", "fill-opacity", [
-        "case",
-        ["boolean", ["feature-state", "hover"], false],
-        0.32,
-        0.06,
-      ]);
+      map.setPaintProperty("hex-fill", "fill-opacity", ["case", hover, 0.22, 0]);
     }
-  }, [ready, city, scores, mode]);
+    map.setLayoutProperty("zone-fill", "visibility", shading ? "none" : "visible");
+  }, [ready, shading]);
+
+  // Match zones.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!ready || !map) return;
+    (map.getSource("zones") as GeoJSONSource).setData(mode === "results" && city && zones ? zoneFeatures(city, zones) : EMPTY);
+  }, [ready, city, zones, mode]);
 
   // Walk-area outlines.
   const areasKey = props.areas.map((a) => a.cell + a.kind).join();
@@ -373,26 +435,45 @@ export function MapView(props: MapViewProps) {
 
   return (
     <div className="map-wrap">
-      <div ref={container} className="map" data-testid="map" data-ready={ready ? "1" : "0"} />
+      <div ref={container} className="map" data-testid="map" data-ready={ready ? "1" : "0"} data-basemap={basemap ?? ""} />
       {props.legendTitle && mode === "results" && (
         <div className="legend" aria-label="Map legend">
           <div className="legend-title">{props.legendTitle}</div>
-          <div
-            className="legend-bar"
-            style={{ background: `linear-gradient(90deg, ${SCORE_STOPS.map(([, c]) => c).join(", ")})` }}
-          />
-          <div className="legend-ticks">
-            <span>less</span>
-            <span>more similar</span>
-          </div>
+          {shadeAll ? (
+            <>
+              <div
+                className="legend-bar"
+                style={{ background: `linear-gradient(90deg, ${SCORE_STOPS.map(([, c]) => c).join(", ")})` }}
+              />
+              <div className="legend-ticks">
+                <span>less</span>
+                <span>more similar</span>
+              </div>
+            </>
+          ) : (
+            <ul className="legend-keys">
+              <li>
+                <span className="legend-swatch" style={{ background: ZONE.closest.swatch, borderColor: ZONE.closest.line }} />
+                Closest match
+              </li>
+              <li>
+                <span className="legend-swatch" style={{ background: ZONE.similar.swatch, borderColor: ZONE.similar.line }} />
+                Also similar
+              </li>
+            </ul>
+          )}
           <div className="legend-pins">
-            <span className="pin pin-static">1</span> best matches, numbered
+            <span className="pin pin-static">1</span> Top picks, numbered
           </div>
+          <label className="legend-toggle" htmlFor={shadeId}>
+            <input id={shadeId} type="checkbox" checked={shadeAll} onChange={(e) => setShadeAll(e.target.checked)} />
+            Shade every area by score
+          </label>
         </div>
       )}
       {mode === "pick" && city && (
         <div className="map-hint" role="status">
-          Click any shaded spot in {city.name} to compare it
+          Click any spot in {city.name} to compare it
         </div>
       )}
     </div>
