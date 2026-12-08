@@ -36,6 +36,30 @@ export function fingerprints(city: CityData): Fingerprint[] {
   return fps;
 }
 
+/** How many of the liveliest hexagons make up a city's busiest area. */
+const HUB_CELLS = 10;
+const hubCache = new WeakMap<CityData, [number, number]>();
+
+/**
+ * The middle of a city's busiest area (its most place-dense hexagons): where
+ * a visitor most likely means when one address exists on two streets of the
+ * same name, like 5th Avenue in Manhattan and in Brooklyn.
+ */
+export function busiestPoint(city: CityData): [number, number] {
+  let hub = hubCache.get(city);
+  if (!hub) {
+    const fps = fingerprints(city);
+    const top = fps
+      .map((f, i) => [f.total, i] as const)
+      .sort((a, b) => b[0] - a[0])
+      .slice(0, HUB_CELLS)
+      .map(([, i]) => cellCenter(city, i));
+    hub = top.length ? [top.reduce((a, p) => a + p[0], 0) / top.length, top.reduce((a, p) => a + p[1], 0) / top.length] : [0, 0];
+    hubCache.set(city, hub);
+  }
+  return hub;
+}
+
 /** Index of each cell id, built lazily per city. */
 const cellIndexCache = new WeakMap<CityData, Map<string, number>>();
 export function cellIndex(city: CityData): Map<string, number> {

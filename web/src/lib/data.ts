@@ -1,3 +1,4 @@
+import type { StreetIndex } from "./streets";
 import type { CityData, IndexData } from "./types";
 
 /** Where the static data lives, relative to the page (works under any sub-path). */
@@ -28,3 +29,4 @@ function once<T>(path: string): Promise<T> {
 export const loadIndex = () => once<IndexData>("data/index.json");
 export const loadCity = (slug: string) => once<CityData>(`data/cities/${slug}.json`);
 export const loadWorld = () => once<GeoJSON.FeatureCollection>("data/world.json");
+export const loadStreets = (slug: string) => once<StreetIndex>(`data/streets/${slug}.json`);

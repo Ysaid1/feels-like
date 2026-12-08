@@ -30,6 +30,8 @@ export type Camera = CameraMove & { key: string };
 
 export interface MapMarker {
   id: string;
+  /** A numbered match, the spot the user clicked, a place being checked, or the exact point searched for. */
+  kind: "match" | "own" | "check" | "home";
   n: string;
   center: [number, number];
   /** What a screen reader hears, and the tooltip. */
@@ -80,6 +82,8 @@ export interface MapViewProps {
 // Matches the start of the fallback basemap's credit, which MapLibre then shows once.
 const OVERTURE_CREDIT = '© <a href="https://overturemaps.org">Overture Maps Foundation</a>';
 const EMPTY: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
+
+const PIN_CLASS: Record<MapMarker["kind"], string> = { match: "", own: " pin-own", check: " pin-check", home: " pin-home" };
 
 const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 const wideScreen = () => window.matchMedia?.("(min-width: 861px)").matches ?? true;
@@ -585,7 +589,8 @@ export function MapView(props: MapViewProps) {
     markerObjs.current = latest.current.markers.map((m) => {
       const el = document.createElement("button");
       el.type = "button";
-      el.className = `pin pin-marker${m.selected ? " pin-selected" : ""}${m.n === "•" ? " pin-own" : ""}`;
+      el.className = `pin pin-marker${PIN_CLASS[m.kind]}${m.selected ? " pin-selected" : ""}`;
+      el.dataset.kind = m.kind;
       el.textContent = m.n;
       el.setAttribute("aria-label", m.label);
       el.title = m.label;
@@ -725,6 +730,11 @@ export function MapView(props: MapViewProps) {
           <div className="legend-pins">
             <span className="pin pin-static">1</span> Top picks, numbered
           </div>
+          {props.markers.some((m) => m.kind === "check") && (
+            <div className="legend-pins">
+              <span className="pin pin-static pin-check">A</span> Places you're checking
+            </div>
+          )}
           {props.places.length > 0 && (
             <div className="legend-places">
               <div className="legend-sub">Around the open match</div>

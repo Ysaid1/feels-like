@@ -12,6 +12,7 @@ setup:            ## install the pipeline and app dependencies
 data:             ## download Overture slices and rebuild everything in web/public/data
 	$(PY) pipeline/fetch.py
 	$(PY) pipeline/build_cities.py
+	$(PY) pipeline/build_streets.py
 	$(PY) pipeline/extract_basemap.py
 	$(PY) pipeline/extract_world.py
 

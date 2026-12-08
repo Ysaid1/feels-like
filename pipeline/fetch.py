@@ -51,6 +51,18 @@ def slice_queries(city: City) -> dict[str, str]:
                    ST_Y(ST_Centroid(geometry)) AS lat
             FROM read_parquet('{theme_path("base", "infrastructure")}', hive_partitioning=1)
             WHERE {bb} AND subtype = 'transit' AND class IN {TRANSIT_CLASSES}""",
+        # Named streets, one point per segment (its middle vertex, on the line).
+        "streets": f"""
+            SELECT names.primary AS name, class,
+                   ST_X(ST_PointN(geometry, CAST((ST_NPoints(geometry) + 1) // 2 AS INTEGER))) AS lon,
+                   ST_Y(ST_PointN(geometry, CAST((ST_NPoints(geometry) + 1) // 2 AS INTEGER))) AS lat
+            FROM read_parquet('{theme_path("transportation", "segment")}', hive_partitioning=1)
+            WHERE {bb} AND subtype = 'road' AND names.primary IS NOT NULL""",
+        # Street addresses (house numbers), where Overture has them.
+        "addresses": f"""
+            SELECT street, number, ST_X(geometry) AS lon, ST_Y(geometry) AS lat
+            FROM read_parquet('{theme_path("addresses", "address")}', hive_partitioning=1)
+            WHERE {bb} AND street IS NOT NULL""",
         "hoods": f"""
             SELECT id, subtype, names.primary AS name, names.common['en'] AS name_en,
                    ST_X(geometry) AS lon, ST_Y(geometry) AS lat

@@ -1,7 +1,8 @@
-// Regenerates the two images that show the app outside the app:
+// Regenerates the images that show the app outside the app:
 //   docs/screenshot-desktop.png  the README screenshot (1400×900 @2x)
+//   docs/screenshot-check.png    starting from an address, checking two places (1400×900 @2x)
 //   web/public/og.png            the 1200×630 link-preview card
-// Both use the real app on a real comparison (Kreuzberg → Lisbon).
+// All use the real app on a real comparison (Kreuzberg → Lisbon).
 //
 // Usage: npm run build && npm run preview   (in another terminal)
 //        npm run images                     (BASE=<url> to point elsewhere)
@@ -14,6 +15,9 @@ import { fileURLToPath } from "node:url";
 
 const BASE = process.env.BASE ?? "http://localhost:4173/";
 const LINK = "#from=berlin&at=891f18b25b3ffff&name=Kreuzberg&to=lisbon";
+// Typed and pasted into the app for the second screenshot.
+const ADDRESS = "Oranienstraße 12, Berlin";
+const CHECKS = ["Rua Augusta 100", "Hotel Avenida Palace"];
 // The text on the card; readme.test.ts checks it against the app's answer.
 const FROM = "Kreuzberg, Berlin";
 const TO = "Lisbon";
@@ -93,21 +97,45 @@ try {
   const desk = await openComparison(browser, { width: 1400, height: 900 });
   await desk.screenshot({ path: out("../../docs/screenshot-desktop.png") });
 
-  // 2. The map alone at the card's size (700×630, the panel is 420 wide),
+  // 2. Start from an address, go to Lisbon, paste two places to check (the first opens).
+  const check = await browser.newPage({ viewport: { width: 1400, height: 900 }, deviceScaleFactor: 2 });
+  await check.goto(BASE);
+  await check.waitForSelector('[data-testid="map"][data-ready="1"]');
+  const from = check.getByRole("combobox", { name: /neighborhood, an address or a place/ });
+  await from.fill(ADDRESS);
+  await check.getByRole("option").filter({ hasText: "Address" }).first().waitFor(); // once Berlin's streets are in
+  await from.press("Enter");
+  await check.getByRole("button", { name: "Lisbon", exact: true }).click();
+  await check.waitForSelector('[data-testid="match-card"]');
+  const box = check.getByRole("combobox", { name: /^Check a place in/ });
+  await box.evaluate((el, text) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", text);
+    el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  }, CHECKS.join("\n"));
+  await check.getByTestId("check-card").nth(CHECKS.length - 1).waitFor();
+  await check.getByTestId("check-card").first().getByRole("button", { expanded: true }).waitFor(); // the first is opened
+  await check.mouse.move(1390, 450); // off the cards, so no place is pointed at
+  await check.waitForTimeout(6000);
+  await check.locator(".checks").evaluate((el) => el.scrollIntoView({ block: "start" }));
+  await check.waitForTimeout(300);
+  await check.screenshot({ path: out("../../docs/screenshot-check.png") });
+
+  // 3. The map alone at the card's size (700×630, the panel is 420 wide),
   //    without the legend or zoom buttons; the attribution stays.
   const mapPage = await openComparison(browser, { width: 1120, height: 630 });
   await mapPage.addStyleTag({ content: ".legend, .maplibregl-ctrl-top-right { display: none !important; }" });
   await mapPage.waitForTimeout(300);
   const mapPng = await mapPage.locator('[data-testid="map"]').screenshot();
 
-  // 3. The card, at exactly 1200×630.
+  // 4. The card, at exactly 1200×630.
   const cardPage = await browser.newPage({ viewport: { width: 1200, height: 630 }, deviceScaleFactor: 1 });
   await cardPage.setContent(card(mapPng), { waitUntil: "load" });
   await cardPage.evaluate(() => document.fonts.ready);
   await cardPage.screenshot({ path: out("../public/og.png") });
 
-  shrink([out("../../docs/screenshot-desktop.png"), out("../public/og.png")]);
-  console.log("wrote docs/screenshot-desktop.png and web/public/og.png");
+  shrink([out("../../docs/screenshot-desktop.png"), out("../../docs/screenshot-check.png"), out("../public/og.png")]);
+  console.log("wrote docs/screenshot-desktop.png, docs/screenshot-check.png and web/public/og.png");
 } finally {
   await browser.close();
 }

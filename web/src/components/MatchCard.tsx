@@ -6,19 +6,28 @@ import { hotelsNear, mapsSearch, safeWebsite } from "../lib/links";
 
 export interface MatchCardProps {
   id: string;
-  /** "1", "2", "3" for the best matches; null for a spot the user clicked. */
+  /** A best match, the spot the user clicked, or a place the user is checking. */
+  kind: "match" | "inspect" | "check";
+  /** "1", "2", "3" for the best matches, "A"… for checked places; null for a clicked spot. */
   n: string | null;
   name: string;
-  score: number;
+  /** null: too little on the map around a checked place to score it. */
+  score: number | null;
   sourceName: string;
   cityName: string;
   center: [number, number];
-  why: Explanation;
+  why: Explanation | null;
   places: { place: Place; kind: string }[];
   stays: Stay[];
   expanded: boolean;
+  /** The line under the name, if not the score in words. */
+  sub?: string;
+  /** Short facts at the top of the card: "Baixa", "In a closest-match area"… */
+  facts?: string[];
   onSelect: () => void;
   onClose?: () => void;
+  /** What the close button does, for screen readers. */
+  closeLabel?: string;
   /** The dot color of a ✓ reason that is also on the map, if it is one. */
   keyColor?: (text: string) => string | undefined;
   /** A place in the lists is pointed at (its key), or no longer (null). */
@@ -33,36 +42,47 @@ export function MatchCard(p: MatchCardProps) {
     onFocus: () => p.onPlaceHover?.(placeKeyOf(place)),
     onBlur: () => p.onPlaceHover?.(null),
   });
+  const pinClass = p.kind === "check" ? "pin pin-static pin-check" : p.kind === "inspect" ? "pin pin-static pin-own" : "pin pin-static";
+  const sub = p.sub ?? (p.kind === "inspect" ? "The spot you clicked" : p.score !== null ? scoreWords(p.score) : "");
   return (
     <article
-      className={`card${p.expanded ? " card-open" : ""}`}
+      id={`card-${p.id}`}
+      className={`card${p.expanded ? " card-open" : ""}${p.kind === "check" ? " card-check" : ""}`}
       aria-labelledby={headingId}
-      data-testid="match-card"
+      data-testid={p.kind === "check" ? "check-card" : "match-card"}
     >
       <button type="button" className="card-head" onClick={p.onSelect} aria-expanded={p.expanded}>
-        <span className={p.n ? "pin pin-static" : "pin pin-static pin-own"} aria-hidden="true">
+        <span className={pinClass} aria-hidden="true">
           {p.n ?? "•"}
         </span>
         <span className="card-title">
           <span id={headingId} className="card-name">
             {p.name}
           </span>
-          <span className="card-sub">{p.n ? scoreWords(p.score) : "The spot you clicked"}</span>
+          <span className="card-sub">{sub}</span>
         </span>
-        <span className="score" title={`${p.score}% similar to ${p.sourceName}`}>
-          <span className="score-swatch" style={{ background: scoreColor(p.score) }} aria-hidden="true" />
-          <span className="score-num">{p.score}%</span>
-          <span className="sr-only"> similar</span>
-        </span>
+        {p.score !== null ? (
+          <span className="score" title={`${p.score}% similar to ${p.sourceName}`}>
+            <span className="score-swatch" style={{ background: scoreColor(p.score) }} aria-hidden="true" />
+            <span className="score-num">{p.score}%</span>
+            <span className="sr-only"> similar</span>
+          </span>
+        ) : (
+          <span className="score score-none">
+            <span aria-hidden="true">–</span>
+            <span className="sr-only">No score</span>
+          </span>
+        )}
       </button>
       {p.onClose && (
-        <button type="button" className="card-close" onClick={p.onClose} aria-label="Remove the spot you clicked">
+        <button type="button" className="card-close" onClick={p.onClose} aria-label={p.closeLabel ?? "Remove"}>
           ×
         </button>
       )}
 
       <div className="card-body">
-        {p.why.shared.length > 0 && (
+        {p.facts && p.facts.length > 0 && <p className="facts">{p.facts.join(" · ")}</p>}
+        {p.why && p.why.shared.length > 0 && (
           <ul className="tags" aria-label="In common">
             {p.why.shared.map((t) => {
               const color = p.keyColor?.(t);
@@ -75,7 +95,7 @@ export function MatchCard(p: MatchCardProps) {
             })}
           </ul>
         )}
-        {p.why.different.length > 0 && (
+        {p.why && p.why.different.length > 0 && (
           <ul className="tags" aria-label="Different">
             {p.why.different.map((t) => (
               <li key={t} className="tag tag-diff">
@@ -85,7 +105,7 @@ export function MatchCard(p: MatchCardProps) {
           </ul>
         )}
 
-        {p.expanded && (
+        {p.expanded && p.why && (
           <div className="card-more">
             <table className="counts">
               <caption>Within a 10-minute walk</caption>

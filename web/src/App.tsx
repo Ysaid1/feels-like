@@ -3,8 +3,9 @@ import type { InsetView } from "./components/InsetMap";
 import { MapView, type Camera, type CameraMove, type MapMarker, type PlaceKey } from "./components/MapView";
 import { MatchCard } from "./components/MatchCard";
 import { SearchBox } from "./components/SearchBox";
-import { loadCity, loadIndex } from "./lib/data";
+import { loadCity, loadIndex, loadStreets } from "./lib/data";
 import { mapPlaces, walkStays } from "./lib/around";
+import { assess, LETTERS, MAX_CHECKS, standing, whereabouts, type Check } from "./lib/checks";
 import { KEY_COLORS } from "./lib/colors";
 import { describe, explain, KIND, PHRASES, standouts } from "./lib/explain";
 import {
@@ -19,7 +20,10 @@ import {
 import { boundsAround, inBBox } from "./lib/geo";
 import { mapsSearch, safeWebsite } from "./lib/links";
 import { AVOID_KM, FOCUS, FOCUS_IDS, rank, weightsFor, type FocusId } from "./lib/match";
-import { buildEntries, type SearchEntry } from "./lib/search";
+import { lookupAnywhere, lookupIn, resolveLine, type Lookup, type LookupData, type LookupOption } from "./lib/lookup";
+import { cityAt, nearestCity, roughKm } from "./lib/places";
+import { buildEntries } from "./lib/search";
+import type { StreetIndex } from "./lib/streets";
 import type { CityData, IndexData } from "./lib/types";
 import { EMPTY, parseHash, toHash, type ViewState } from "./lib/url";
 import { zones } from "./lib/zones";
@@ -29,6 +33,12 @@ const FEATURED = ["Williamsburg", "Shoreditch", "Le Marais", "Kreuzberg", "Shimo
 
 let cameraSeq = 0;
 const cam = (c: CameraMove): Camera => ({ ...c, key: String(++cameraSeq) });
+
+const NO_LOOKUP: Lookup = { options: [], loading: null, note: null };
+/** Five decimals: about a meter, and what the URL keeps. */
+const round5 = (x: number) => Math.round(x * 1e5) / 1e5;
+const checkId = (c: Check) => `chk-${Math.round(c.lat * 1e5)}-${Math.round(c.lon * 1e5)}`;
+const canLocate = typeof navigator !== "undefined" && "geolocation" in navigator;
 
 export default function App() {
   const [index, setIndex] = useState<IndexData | null>(null);
@@ -47,6 +57,9 @@ export default function App() {
   const [frameReq, setFrameReq] = useState(0);
   /** A place pointed at in a card, lit up on the map. */
   const [hoverPlace, setHoverPlace] = useState<string | null>(null);
+  /** Each city's street and address index, once loaded (null: failed). */
+  const [streets, setStreets] = useState<Record<string, StreetIndex | null>>({});
+  const [locating, setLocating] = useState(false);
   const resultsRef = useRef<HTMLElement>(null);
   /** Opened from a shared link: show the matches first on small screens. */
   const fromLink = useRef(false);
@@ -65,6 +78,22 @@ export default function App() {
       },
     );
   }, []);
+
+  const ensureStreets = useCallback((slug: string) => {
+    loadStreets(slug).then(
+      (data) => setStreets((m) => (m[slug] ? m : { ...m, [slug]: data })),
+      () => setStreets((m) => ({ ...m, [slug]: null })),
+    );
+  }, []);
+
+  /** What a search needs to finish its suggestions: the city's places and its streets. */
+  const needCity = useCallback(
+    (slug: string) => {
+      ensureCity(slug).catch(() => {});
+      ensureStreets(slug);
+    },
+    [ensureCity, ensureStreets],
+  );
 
   const start = useCallback(() => {
     setFatal(null);
@@ -115,13 +144,24 @@ export default function App() {
 
   useEffect(() => {
     if (!notice) return;
-    const t = setTimeout(() => setNotice(null), 4500);
+    // Long enough to read.
+    const t = setTimeout(() => setNotice(null), Math.max(4500, notice.length * 70));
     return () => clearTimeout(t);
   }, [notice]);
 
   // ------------------------------------------------------------ derived
   const entries = useMemo(() => (index ? buildEntries(index) : []), [index]);
   const groupIds = useMemo(() => index?.groups.map((g) => g.id) ?? [], [index]);
+  const lookupData: LookupData | null = useMemo(
+    () =>
+      index && {
+        index,
+        entries,
+        city: (slug: string) => cities[slug] ?? (failed[slug] ? null : undefined),
+        streets: (slug: string) => streets[slug],
+      },
+    [index, entries, cities, failed, streets],
+  );
   const groupLabels = useMemo(() => index?.groups.map((g) => g.label) ?? [], [index]);
 
   const srcCity = fromCity ? cities[fromCity] ?? null : null;
@@ -158,6 +198,16 @@ export default function App() {
 
   const showResults = Boolean(view.from && view.to && !picking);
 
+  // Addresses are looked up in the city on the map (or the one typed).
+  const hereCity = showResults ? (fromCity ?? viewCity) : (viewCity ?? fromCity);
+  const lookupSource = useCallback((t: string) => (lookupData ? lookupAnywhere(t, lookupData, hereCity) : NO_LOOKUP), [lookupData, hereCity]);
+  const lookupCheck = useCallback((t: string) => (lookupData && view.to ? lookupIn(t, lookupData, view.to) : NO_LOOKUP), [lookupData, view.to]);
+  const cityName = useCallback((slug: string) => index?.cities[slug]?.name ?? slug, [index]);
+  // Places to check are looked up in the destination's streets: load them with the results.
+  useEffect(() => {
+    if (showResults && view.to) needCity(view.to);
+  }, [showResults, view.to, needCity]);
+
   // What the original is known for (up to three groups) keys the map's dots,
   // with the same colors in the panel, the cards and the legend.
   const keyGroups = useMemo(() => (srcFp && index ? standouts(srcFp, groupIds, index.baseline) : []), [srcFp, groupIds, index]);
@@ -182,8 +232,10 @@ export default function App() {
   useEffect(() => {
     if (!showResults || !result?.top.length || framed.current === frameKey) return;
     framed.current = frameKey;
-    setCamera(cam({ kind: "bounds", bounds: boundsAround(result.top.map((m) => m.center), 0.9), maxZoom: 14 }));
-  }, [showResults, result, frameKey]);
+    // The places being checked too, when a shared link has some.
+    const points = [...result.top.map((m) => m.center), ...view.checks.map((c): [number, number] => [c.lon, c.lat])];
+    setCamera(cam({ kind: "bounds", bounds: boundsAround(points, 0.9), maxZoom: 14 }));
+  }, [showResults, result, frameKey, view.checks]);
   const mapMode = showResults ? "results" : "pick";
   const pickCity = (viewCity && cities[viewCity]) || srcCity;
   const mapCity = showResults ? destCity : pickCity;
@@ -206,29 +258,68 @@ export default function App() {
     [],
   );
 
-  const chooseEntry = useCallback(
-    async (e: SearchEntry) => {
+  /**
+   * Start from a point: a neighborhood's center, or an exact spot (an address,
+   * a place, your location), which is then pinned on the map.
+   */
+  const choosePlace = useCallback(
+    async (p: { city: string; lon: number; lat: number; name: string | null; exact: boolean }) => {
+      if (!index) return;
       try {
-        const city = await ensureCity(e.city);
-        const i = nearestCell(city, e.lon, e.lat, 1.2);
+        const city = await ensureCity(p.city);
+        const i = nearestCell(city, p.lon, p.lat, 1.2);
         if (i === null) {
-          setNotice(`There aren't enough places on the map around ${e.name} to compare. Try a livelier area nearby.`);
-          setCamera(cam({ kind: "point", center: [e.lon, e.lat], zoom: 13 }));
+          setNotice(`There aren't enough places on the map around ${p.name ?? "there"} to compare. Try a livelier area nearby.`);
+          setCamera(cam({ kind: "point", center: [p.lon, p.lat], zoom: 13 }));
           return;
         }
-        chooseSource(city, i, e.name, !view.to);
-        if (view.to && index) setCamera(cam({ kind: "bounds", bounds: index.cities[view.to].bbox, maxZoom: 12.5 }));
+        const pt: [number, number] | null = p.exact ? [round5(p.lon), round5(p.lat)] : null;
+        setView((v) => ({ ...v, from: { city: city.slug, cell: city.cells[i], name: p.name, ...(pt && { pt }) } }));
+        setPicking(false);
+        setNotice(null);
+        if (view.to) setCamera(cam({ kind: "bounds", bounds: index.cities[view.to].bbox, maxZoom: 12.5 }));
+        else setCamera(cam({ kind: "point", center: pt ?? cellCenter(city, i), zoom: pt ? 14 : 13 }));
       } catch {
-        setNotice(`Couldn't load ${e.cityName}. Check your connection and try again.`);
+        setNotice(`Couldn't load ${index.cities[p.city].name}. Check your connection and try again.`);
       }
     },
-    [ensureCity, chooseSource, view.to, index],
+    [ensureCity, view.to, index],
   );
+
+  const chooseOption = (o: LookupOption) => choosePlace({ city: o.city, lon: o.lon, lat: o.lat, name: o.name, exact: o.kind !== "hood" });
+
+  const locateMe = () => {
+    if (!index || !canLocate) return;
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setLocating(false);
+        const { longitude: lon, latitude: lat } = pos.coords;
+        const slug = cityAt(index, lon, lat);
+        if (slug) {
+          choosePlace({ city: slug, lon, lat, name: null, exact: true });
+          return;
+        }
+        const near = nearestCity(index, lon, lat);
+        setNotice(`You're about ${roughKm(near.km)} from ${index.cities[near.slug].name}, the nearest of our 20 cities. Search one of them, or pick a city on the map.`);
+      },
+      (err) => {
+        setLocating(false);
+        setNotice(
+          err.code === err.PERMISSION_DENIED
+            ? "Location is turned off for this site. Search an address or a neighborhood instead."
+            : "Couldn't tell where you are. Search an address or a neighborhood instead.",
+        );
+      },
+      { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 },
+    );
+  };
 
   const chooseDest = useCallback(
     (slug: string) => {
       if (!index) return;
-      setView((v) => ({ ...v, to: slug }));
+      // Checked places belong to the city they're in.
+      setView((v) => ({ ...v, to: slug, checks: v.to === slug ? v.checks : [] }));
       setPicking(false);
       // The camera moves once the matches are known, straight to them: a flight
       // started now would stutter while the city's data is read and ranked.
@@ -268,6 +359,77 @@ export default function App() {
     setCamera(cam({ kind: "point", center, zoom: 14 }));
   };
 
+  // ------------------------------------------------------------ checking places
+  /** Add places to check (up to five in all), skipping ones already there. */
+  const addChecks = (list: Check[]) => {
+    const next = [...view.checks];
+    const fresh: Check[] = [];
+    let full = false;
+    let already: Check | null = null;
+    for (const raw of list) {
+      const c = { lon: round5(raw.lon), lat: round5(raw.lat), label: raw.label.slice(0, 120) };
+      const dup = next.find((x) => checkId(x) === checkId(c));
+      if (dup) {
+        already ??= dup;
+        continue;
+      }
+      if (next.length >= MAX_CHECKS) {
+        full = true;
+        continue;
+      }
+      next.push(c);
+      fresh.push(c);
+    }
+    if (fresh.length) setView((v) => ({ ...v, checks: next }));
+    return { fresh, full, already };
+  };
+
+  const showCheck = (c: Check) => {
+    const id = checkId(c);
+    setSelected(id);
+    setCamera(cam({ kind: "point", center: [c.lon, c.lat], zoom: 14.5 }));
+    requestAnimationFrame(() => document.getElementById(`card-${id}`)?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
+  };
+
+  const checkLabel = (o: LookupOption) => (o.kind === "point" ? (o.area ? `Map pin in ${o.area}` : o.title) : o.title);
+
+  const chooseCheck = (o: LookupOption) => {
+    const { fresh, full, already } = addChecks([{ lon: o.lon, lat: o.lat, label: checkLabel(o) }]);
+    if (fresh.length) showCheck(fresh[0]);
+    else if (already) showCheck(already);
+    else if (full) setNotice(`You can check ${MAX_CHECKS} places at once. Remove one to check another.`);
+  };
+
+  /** A pasted list: each line becomes a check, if it can be placed. */
+  const pasteChecks = (lines: string[]) => {
+    if (!lookupData || !view.to) return;
+    const hits: Check[] = [];
+    const misses: string[] = [];
+    for (const line of lines.slice(0, 20)) {
+      const r = resolveLine(line, lookupData, view.to);
+      if (typeof r === "string") misses.push(line);
+      else hits.push({ lon: r.lon, lat: r.lat, label: checkLabel(r) });
+    }
+    const { fresh, full } = addChecks(hits);
+    const notes: string[] = [];
+    if (misses.length) {
+      const first = misses[0].length > 40 ? `${misses[0].slice(0, 39)}…` : misses[0];
+      notes.push(`Couldn't place ${misses.length} of ${lines.length}: “${first}”${misses.length > 1 ? ` and ${misses.length - 1} more` : ""}.`);
+    }
+    if (full) notes.push(`Only ${MAX_CHECKS} places can be checked at once.`);
+    if (notes.length) setNotice(notes.join(" "));
+    if (fresh.length === 1) showCheck(fresh[0]);
+    else if (fresh.length > 1) {
+      setSelected(checkId(fresh[0]));
+      setCamera(cam({ kind: "bounds", bounds: boundsAround(fresh.map((c): [number, number] => [c.lon, c.lat]), 0.4), maxZoom: 15 }));
+    }
+  };
+
+  const removeCheck = (id: string) => {
+    setView((v) => ({ ...v, checks: v.checks.filter((c) => checkId(c) !== id) }));
+    if (selected === id) setSelected("m0");
+  };
+
   const copyLink = async () => {
     try {
       await navigator.clipboard.writeText(location.href);
@@ -286,6 +448,7 @@ export default function App() {
       const center = cellCenter(destCity, i);
       return {
         id,
+        kind: (n ? "match" : "inspect") as "match" | "inspect",
         n,
         index: i,
         name: areaLabel(destCity, i) ?? "Unnamed area",
@@ -302,6 +465,29 @@ export default function App() {
     return out;
   }, [result, srcFp, destCity, index, groupIds, groupLabels, inspect]);
 
+  // The places being checked, lettered A–E, each scored where it is.
+  const checkCards = useMemo(() => {
+    if (!result || !srcFp || !destCity || !index) return [];
+    return view.checks.map((c, k) => {
+      const a = assess(destCity, result.scores, highlight, result.top, c);
+      const i = a.index;
+      const area = i !== null ? areaLabel(destCity, i) : null;
+      return {
+        id: checkId(c),
+        letter: LETTERS[k],
+        label: c.label,
+        index: i,
+        score: a.score,
+        center: [c.lon, c.lat] as [number, number],
+        sub: standing(a, srcName, destCity.name),
+        facts: [...(area && !c.label.includes(area) ? [area] : []), ...whereabouts(a)],
+        why: i !== null ? explain(srcFp, fingerprints(destCity)[i], groupIds, groupLabels, index.baseline) : null,
+        places: i !== null ? notablePlaces(destCity, i).map((place) => ({ place, kind: KIND[groupIds[place.group]] ?? "" })) : [],
+        stays: i !== null ? walkStays(destCity, i, 3) : [],
+      };
+    });
+  }, [result, srcFp, destCity, index, view.checks, highlight, srcName, groupIds, groupLabels]);
+
   const haveCards = cards.length > 0;
   useEffect(() => {
     if (!haveCards || !fromLink.current) return;
@@ -310,17 +496,34 @@ export default function App() {
   }, [haveCards]);
 
   const markers: MapMarker[] = showResults
-    ? cards.map((c) => ({
-        id: c.id,
-        n: c.n ?? "•",
-        center: c.center,
-        label: `${c.n ? `Match ${c.n}` : "Your spot"}: ${c.name}, ${c.score}% similar`,
-        tag: `${c.name} · ${c.score}%`,
-        selected: c.id === selected,
-      }))
+    ? [
+        ...cards.map((c) => ({
+          id: c.id,
+          kind: c.n ? ("match" as const) : ("own" as const),
+          n: c.n ?? "•",
+          center: c.center,
+          label: `${c.n ? `Match ${c.n}` : "Your spot"}: ${c.name}, ${c.score}% similar`,
+          tag: `${c.name} · ${c.score}%`,
+          selected: c.id === selected,
+        })),
+        ...checkCards.map((c) => ({
+          id: c.id,
+          kind: "check" as const,
+          n: c.letter,
+          center: c.center,
+          label: `Checking ${c.letter}: ${c.label}${c.score !== null ? `, ${c.score}% similar` : ""}`,
+          tag: c.score !== null ? `${c.label} · ${c.score}%` : c.label,
+          selected: c.id === selected,
+        })),
+      ]
     : [];
+  // The exact spot searched for (an address, your location), where its city is on the map.
+  const startPt = view.from?.pt;
+  if (startPt && srcCity && ((mapMode === "pick" && mapCity === srcCity) || (mapMode === "results" && destCity === srcCity))) {
+    markers.push({ id: "start", kind: "home", n: "", center: startPt, label: `${srcName}: where you started`, tag: srcName, selected: false });
+  }
 
-  const selectedCard = cards.find((c) => c.id === selected);
+  const selectedCard = cards.find((c) => c.id === selected) ?? checkCards.find((c) => c.id === selected);
 
   // The open match's places and places to stay, on the map.
   const selectedIndex = selectedCard?.index ?? null;
@@ -345,7 +548,7 @@ export default function App() {
   }, [showResults, srcCity, srcIdx, destCity, view.from, srcName, colorOf]);
   const areas: { cell: string; kind: "source" | "selected" }[] = [];
   if (mapMode === "pick" && srcCity && mapCity === srcCity && view.from) areas.push({ cell: view.from.cell, kind: "source" });
-  if (mapMode === "results" && destCity && selectedCard) areas.push({ cell: destCity.cells[selectedCard.index], kind: "selected" });
+  if (mapMode === "results" && destCity && selectedCard && selectedCard.index !== null) areas.push({ cell: destCity.cells[selectedCard.index], kind: "selected" });
   if (mapMode === "results" && destCity && destCity === srcCity && view.from) areas.push({ cell: view.from.cell, kind: "source" });
 
   const tooltip = (i: number) => {
@@ -398,12 +601,27 @@ export default function App() {
           </h2>
           {index ? (
             <SearchBox
-              entries={entries}
+              label="Search for a neighborhood, an address or a place"
+              placeholder="Neighborhood, address or place"
               current={view.from && srcCity ? `${srcName}, ${srcCity.name}` : ""}
-              onChoose={chooseEntry}
+              lookup={lookupSource}
+              onChoose={chooseOption}
+              onNeed={needCity}
+              cityName={cityName}
+              testId="source-search"
             />
           ) : (
             <div className="skeleton" style={{ height: 44 }} />
+          )}
+          {index && canLocate && (
+            <button type="button" className="linkish locate" onClick={locateMe} disabled={locating}>
+              <svg viewBox="0 0 20 20" aria-hidden="true">
+                <circle cx="10" cy="10" r="5" fill="none" stroke="currentColor" strokeWidth="2" />
+                <circle cx="10" cy="10" r="1.6" fill="currentColor" />
+                <path d="M10 1.5v3M10 15.5v3M1.5 10h3M15.5 10h3" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+              </svg>
+              {locating ? "Finding where you are…" : "Use my location"}
+            </button>
           )}
 
           {!view.from && (
@@ -414,25 +632,14 @@ export default function App() {
                     key={p.name}
                     type="button"
                     className="chip"
-                    onClick={() =>
-                      chooseEntry({
-                        name: p.name,
-                        city: p.city,
-                        cityName: index!.cities[p.city].name,
-                        lon: p.lon,
-                        lat: p.lat,
-                        pick: true,
-                        nameWords: [],
-                        cityWords: [],
-                      })
-                    }
+                    onClick={() => choosePlace({ city: p.city, lon: p.lon, lat: p.lat, name: p.name, exact: false })}
                   >
                     {p.name}
                     <span className="chip-sub"> · {index!.cities[p.city].name}</span>
                   </button>
                 ))}
               </div>
-              <p className="hint">…or zoom into one of the 20 cities on the map and click a spot.</p>
+              <p className="hint">…or type an address with its city, or zoom into one of the 20 cities on the map and click a spot.</p>
             </>
           )}
 
@@ -558,6 +765,7 @@ export default function App() {
                 <MatchCard
                   key={c.id + c.index}
                   id={c.id}
+                  kind={c.kind}
                   n={c.n}
                   name={c.name}
                   score={c.score}
@@ -579,11 +787,62 @@ export default function App() {
                         }
                       : undefined
                   }
+                  closeLabel="Remove the spot you clicked"
                 />
               ))}
             </div>
             {cards.length > 0 && inspect === null && (
               <p className="hint">Curious about another spot? Click anywhere on the map to see how it compares.</p>
+            )}
+
+            {cards.length > 0 && (
+              <div className="checks" role="group" aria-labelledby="checks-title">
+                <h3 id="checks-title">Have a place in mind?</h3>
+                <p className="hint">
+                  See how an address, a hotel or a map link in {destName} compares. Paste a list to check up to {MAX_CHECKS} at
+                  once. Each is scored on what's within a 10-minute walk, so places close together score alike.
+                </p>
+                <SearchBox
+                  label={`Check a place in ${destName}`}
+                  placeholder={view.checks.length >= MAX_CHECKS ? `Checking ${MAX_CHECKS} places: remove one to add another` : "Address, hotel or map link"}
+                  current=""
+                  lookup={lookupCheck}
+                  onChoose={chooseCheck}
+                  onNeed={needCity}
+                  onPasteLines={pasteChecks}
+                  cityName={cityName}
+                  disabled={view.checks.length >= MAX_CHECKS}
+                  testId="check-search"
+                />
+                {checkCards.length > 0 && (
+                  <div className="cards">
+                    {checkCards.map((c) => (
+                      <MatchCard
+                        key={c.id}
+                        id={c.id}
+                        kind="check"
+                        n={c.letter}
+                        name={c.label}
+                        score={c.score}
+                        sub={c.sub}
+                        facts={c.facts}
+                        sourceName={srcName}
+                        cityName={destName ?? ""}
+                        center={c.center}
+                        why={c.why}
+                        places={c.places}
+                        stays={c.stays}
+                        expanded={c.id === selected}
+                        keyColor={keyColor}
+                        onPlaceHover={setHoverPlace}
+                        onSelect={() => selectCard(c.id, c.center)}
+                        onClose={() => removeCheck(c.id)}
+                        closeLabel={`Stop checking ${c.label}`}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
             )}
           </section>
         )}
@@ -604,7 +863,7 @@ export default function App() {
             </p>
           </details>
           <p className="credit">
-            Places © <a href="https://overturemaps.org">Overture Maps Foundation</a>. Street map ©{" "}
+            Places, streets and addresses © <a href="https://overturemaps.org">Overture Maps Foundation</a>. Street map ©{" "}
             <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, via{" "}
             <a href="https://openfreemap.org">OpenFreeMap</a>.
           </p>
@@ -630,7 +889,7 @@ export default function App() {
             onHexClick={onHexClick}
             onMapClick={onMapClick}
             onMarkerClick={(id) => {
-              const c = cards.find((x) => x.id === id);
+              const c = cards.find((x) => x.id === id) ?? checkCards.find((x) => x.id === id);
               if (c) selectCard(c.id, c.center);
             }}
             onCityDot={(slug) => {

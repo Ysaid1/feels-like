@@ -14,9 +14,14 @@ export interface SearchEntry {
   cityWords: string[];
 }
 
-/** Lowercase, strip accents and punctuation: "Gràcia" → "gracia", "Saint-Germain" → "saint germain". */
+// Letters that Unicode decomposition leaves alone but people type plainly.
+const PLAIN: Record<string, string> = { ß: "ss", æ: "ae", ø: "o", œ: "oe", ł: "l", đ: "d", ı: "i" };
+
+/** Lowercase, strip accents and punctuation: "Gràcia" → "gracia", "Saint-Germain" → "saint germain", "Straße" → "strasse". */
 export function normalize(s: string): string {
   return s
+    .toLowerCase()
+    .replace(/[ßæøœłđı]/g, (c) => PLAIN[c])
     .normalize("NFKD")
     .replace(/[̀-ͯ]/g, "")
     .toLowerCase()
