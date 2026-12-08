@@ -6,6 +6,8 @@
 
 **Live:** _https://ysaid1.github.io/feels-like/_ · 20 cities · matching built entirely on [Overture Maps](https://overturemaps.org) open data (release `2026-11-18.0`)
 
+**In depth:** [docs/TECHNICAL.md](docs/TECHNICAL.md), with the pipeline, the matching maths, the map design, testing and limitations.
+
 ---
 
 ## Why this
@@ -73,6 +75,7 @@ web/                 Vite + React + TypeScript + MapLibre GL + h3-js
   src/lib/*.test.ts  Vitest: unit tests + sanity tests on the real data
   e2e/               Playwright: user flows on desktop and phone, plus an axe accessibility scan
 .github/workflows/   CI: all tests, then deploy to GitHub Pages
+docs/TECHNICAL.md    the long technical write-up
 ```
 
 ## Running it
