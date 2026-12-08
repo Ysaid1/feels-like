@@ -1,8 +1,8 @@
 /**
- * The optional full shading ("Shade every area by score") uses one sequential hue, light → dark, so "darker
- * means more similar" reads without a key. The steps are the validated blue
- * ramp (100 → 650). Low scores also fade out, so the basemap shows through
- * where nothing is similar and the eye lands on the dark patches.
+ * The score scale for the swatch on each match card: one sequential hue,
+ * light → dark, so "darker means more similar" reads without a key. The steps
+ * are the validated blue ramp (100 → 650), the same ramp the match zones on
+ * the map are drawn from.
  *
  * The domain is fixed (not stretched per city) so a color means the same
  * score everywhere: across all our cities, the median hexagon scores ~45 and
@@ -14,13 +14,6 @@ export const SCORE_STOPS: [score: number, color: string][] = [
   [62, "#338ced"],
   [72, "#2370cd"],
   [82, "#0f4a96"],
-];
-
-export const OPACITY_STOPS: [score: number, opacity: number][] = [
-  [30, 0.04],
-  [50, 0.35],
-  [65, 0.62],
-  [80, 0.82],
 ];
 
 /** Positron's land color, which the zones are blended over. */
@@ -42,7 +35,7 @@ export const ZONE = {
   closest: { fill: CLOSEST_FILL, opacity: ZONE_OPACITY, line: "#0f4a96", swatch: mix(similarOnLand, CLOSEST_FILL, ZONE_OPACITY) },
 } as const;
 
-/** Same scale as the map, for the legend and the score badges. */
+/** A score's color on that scale, for the score swatches. */
 export function scoreColor(score: number): string {
   const s = SCORE_STOPS;
   if (score <= s[0][0]) return s[0][1];

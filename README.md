@@ -1,12 +1,28 @@
 # Feels Like
 
+[![CI](https://github.com/Ysaid1/feels-like/actions/workflows/ci.yml/badge.svg)](https://github.com/Ysaid1/feels-like/actions/workflows/ci.yml) [![Live site](https://img.shields.io/badge/live-ysaid1.github.io%2Ffeels--like-257de0)](https://ysaid1.github.io/feels-like/)
+
 **Pick a neighborhood you love, pick a city you're going to, and Feels Like shows you which parts of that city feel the same, why, and where to stay there.**
 
 ![Kreuzberg compared with Lisbon: the closest areas outlined on a street map, the three top matches numbered, each with reasons, real counts, example places and hotels nearby](docs/screenshot-desktop.png)
 
-**Live:** _https://ysaid1.github.io/feels-like/_ · 20 cities · matching built entirely on [Overture Maps](https://overturemaps.org) open data (release `2026-11-18.0`)
+**Live:** [ysaid1.github.io/feels-like](https://ysaid1.github.io/feels-like/) · 20 cities · matching built entirely on [Overture Maps](https://overturemaps.org) open data (release `2026-11-18.0`)
 
 **In depth:** [docs/TECHNICAL.md](docs/TECHNICAL.md), with the pipeline, the matching maths, the map design, testing and limitations.
+
+### Try it in one click
+
+Each link opens the full comparison: map, numbered matches, reasons and hotels.
+
+| A neighborhood you love | Going to | Feels most like |
+| --- | --- | --- |
+| [Kreuzberg, Berlin](https://ysaid1.github.io/feels-like/#from=berlin&at=891f18b25b3ffff&name=Kreuzberg&to=lisbon) | Lisbon | São Bento · Santo Amaro · Graça |
+| [Mission District, San Francisco](https://ysaid1.github.io/feels-like/#from=san-francisco&at=89283082c2bffff&name=Mission+District&to=mexico-city) | Mexico City | Roma Sur · Roma · San Rafael |
+| [Le Marais, Paris](https://ysaid1.github.io/feels-like/#from=paris&at=891fb466203ffff&name=Le+Marais&to=london) | London | Holborn · Shoreditch · Soho |
+| [Shoreditch, London](https://ysaid1.github.io/feels-like/#from=london&at=89194ad346bffff&name=Shoreditch&to=berlin) | Berlin | Bergmannkiez · Rosenthaler Vorstadt · Friedrichshain |
+| [Williamsburg, New York](https://ysaid1.github.io/feels-like/#from=new-york&at=892a100d3a7ffff&name=Williamsburg&to=tokyo) | Tokyo | Sendagaya · Nishi Ikebukuro · Shibuya |
+
+A test (`web/src/lib/readme.test.ts`) re-runs every row against the data, so this table can't go stale.
 
 ---
 
@@ -41,7 +57,7 @@ The result becomes a % score. The app then explains each match in plain words, u
 - **Street-level places only.** Overture's places include lots of registry-sourced offices, clinics and B2B listings, unevenly by country: in our London box only 52% of places have confidence ≥ 0.6, against 82% in Tokyo. I keep confidence ≥ 0.6, open places only, deduplicated, in categories a visitor would notice. Offices, health and professional services are out.
 - **Within-city percentiles.** This makes cities with uneven coverage comparable. It also means "busy" is relative: the busiest part of Copenhagen is not Midtown.
 - **Names are approximate.** Overture's neighborhood _areas_ are patchy, but its neighborhood _points_ are rich, so each hexagon takes the name of the nearest weighted point. Districts beat tiny micro-neighborhoods, and noisy names are filtered out: single squares, housing blocks, community boards.
-- **Outlines, not a heatmap.** The first version shaded every hexagon by score, and the city disappeared under a wall of blue. The map now outlines only the areas worth a look: _closest_ (within 5 points of the best) and _also similar_ (within 12, reaching down to the weakest numbered pick, never more than 8% of the city), as soft fills with crisp edges, merged into shapes rather than drawn cell by cell. Pointing at any spot still shows its score, and one checkbox in the legend brings back the full shading.
+- **Outlines, not a heatmap.** The first version shaded every hexagon by score, and the city disappeared under a wall of blue. The map now outlines only the areas worth a look: _closest_ (within 5 points of the best) and _also similar_ (within 12, reaching down to the weakest numbered pick, never more than 8% of the city), as soft fills with crisp edges, merged into shapes rather than drawn cell by cell. Pointing at any spot still shows its score. I kept the full shading behind a legend checkbox for a while, then cut it: one clear way to read the map beats an option nobody needs.
 - **A street map from OpenStreetMap, with an all-Overture fallback.** The first version drew a basemap cut from Overture's own tiles (pruned at the protobuf level to 8 MB for all 20 cities). It needed no keys, but it had no buildings and few street names, so you couldn't tell where a match actually was. The default is now OpenFreeMap's Positron (free, no API key, OpenStreetMap data). If it doesn't answer within 6 seconds, the app switches to the Overture extract, which still ships with it. An outage costs detail, not the app, and an end-to-end test blocks OpenFreeMap to prove it. Everything the matching uses is Overture.
 - **Pinned to release `2026-11-18.0`** for reproducibility. The next quarterly release (`2026-12-16.0`) carries breaking schema changes.
 - **Deliberately cut:** rent and prices, safety, noise, opening hours, reviews (none of these are in Overture, and the app says so); booking (hotels link out); accounts and saved lists (a shareable URL covers sharing instead); a dark theme.
@@ -74,6 +90,7 @@ web/                 Vite + React + TypeScript + MapLibre GL + h3-js
   src/components/    MapView, SearchBox, MatchCard
   src/lib/*.test.ts  Vitest: unit tests + sanity tests on the real data
   e2e/               Playwright: user flows on desktop and phone, plus an axe accessibility scan
+  scripts/images.mjs regenerates the README screenshot and the link-preview card from the real app
 .github/workflows/   CI: all tests, then deploy to GitHub Pages
 docs/TECHNICAL.md    the long technical write-up
 ```
@@ -96,9 +113,10 @@ make data      # fetch → build_cities → extract_basemap → extract_world
 Tests:
 
 ```sh
-make test      # pytest (43) + type-check + Vitest (124, incl. real-data sanity checks)
+make test      # pytest (43) + type-check + Vitest (135, incl. real-data sanity checks)
 make e2e       # Playwright on desktop + phone against a production build
 cd web && npm run eval                       # print famous neighborhoods' twins across cities
+cd web && npm run images                     # README screenshot + link-preview card (with `npm run preview` running)
 BASE_URL=https://ysaid1.github.io/feels-like/ npx playwright test   # against the live site
 ```
 

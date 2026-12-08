@@ -1,8 +1,8 @@
 import maplibregl, { type GeoJSONSource, type MapGeoJSONFeature } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { Protocol } from "pmtiles";
-import { useEffect, useId, useRef, useState } from "react";
-import { OPACITY_STOPS, SCORE_STOPS, ZONE } from "../lib/colors";
+import { useEffect, useRef, useState } from "react";
+import { ZONE } from "../lib/colors";
 import { loadWorld } from "../lib/data";
 import { bboxBounds, hexFeatures, walkArea, zoneFeatures } from "../lib/geo";
 import { CITY_ZOOM, loadBasemap, type Basemap } from "../lib/style";
@@ -62,10 +62,6 @@ const EMPTY: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: 
 
 const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
-function interpolate(stops: [number, number | string][]): unknown[] {
-  return ["interpolate", ["linear"], ["get", "s"], ...stops.flat()];
-}
-
 export function MapView(props: MapViewProps) {
   const container = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -76,8 +72,6 @@ export function MapView(props: MapViewProps) {
   const popup = useRef<maplibregl.Popup | null>(null);
   const markerObjs = useRef<maplibregl.Marker[]>([]);
   const [basemap, setBasemap] = useState<Basemap["kind"] | null>(null);
-  const [shadeAll, setShadeAll] = useState(false);
-  const shadeId = useId();
 
   // Create the map once, on whichever basemap answers.
   useEffect(() => {
@@ -168,14 +162,18 @@ export function MapView(props: MapViewProps) {
         },
         before,
       );
-      // Every hexagon, invisible unless shaded or hovered: the hover and click target.
+      // Every hexagon, the hover and click target. Nothing is painted until you
+      // point at one, so the streets stay readable.
       map.addLayer(
         {
           id: "hex-fill",
           type: "fill",
           source: "hexes",
           minzoom: 8,
-          paint: { "fill-color": "#257de0", "fill-opacity": 0 },
+          paint: {
+            "fill-color": "#257de0",
+            "fill-opacity": ["case", ["boolean", ["feature-state", "hover"], false], 0.22, 0],
+          },
         },
         before,
       );
@@ -356,22 +354,6 @@ export function MapView(props: MapViewProps) {
     (map.getSource("hexes") as GeoJSONSource).setData(city ? hexFeatures(city, scores) : EMPTY);
   }, [ready, city, scores]);
 
-  const shading = mode === "results" && shadeAll;
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!ready || !map) return;
-    const hover = ["boolean", ["feature-state", "hover"], false];
-    if (shading) {
-      map.setPaintProperty("hex-fill", "fill-color", interpolate(SCORE_STOPS));
-      map.setPaintProperty("hex-fill", "fill-opacity", interpolate(OPACITY_STOPS));
-    } else {
-      // Nothing painted until you point at it: the streets stay readable.
-      map.setPaintProperty("hex-fill", "fill-color", "#257de0");
-      map.setPaintProperty("hex-fill", "fill-opacity", ["case", hover, 0.22, 0]);
-    }
-    map.setLayoutProperty("zone-fill", "visibility", shading ? "none" : "visible");
-  }, [ready, shading]);
-
   // Match zones.
   useEffect(() => {
     const map = mapRef.current;
@@ -439,36 +421,19 @@ export function MapView(props: MapViewProps) {
       {props.legendTitle && mode === "results" && (
         <div className="legend" aria-label="Map legend">
           <div className="legend-title">{props.legendTitle}</div>
-          {shadeAll ? (
-            <>
-              <div
-                className="legend-bar"
-                style={{ background: `linear-gradient(90deg, ${SCORE_STOPS.map(([, c]) => c).join(", ")})` }}
-              />
-              <div className="legend-ticks">
-                <span>less</span>
-                <span>more similar</span>
-              </div>
-            </>
-          ) : (
-            <ul className="legend-keys">
-              <li>
-                <span className="legend-swatch" style={{ background: ZONE.closest.swatch, borderColor: ZONE.closest.line }} />
-                Closest match
-              </li>
-              <li>
-                <span className="legend-swatch" style={{ background: ZONE.similar.swatch, borderColor: ZONE.similar.line }} />
-                Also similar
-              </li>
-            </ul>
-          )}
+          <ul className="legend-keys">
+            <li>
+              <span className="legend-swatch" style={{ background: ZONE.closest.swatch, borderColor: ZONE.closest.line }} />
+              Closest match
+            </li>
+            <li>
+              <span className="legend-swatch" style={{ background: ZONE.similar.swatch, borderColor: ZONE.similar.line }} />
+              Also similar
+            </li>
+          </ul>
           <div className="legend-pins">
             <span className="pin pin-static">1</span> Top picks, numbered
           </div>
-          <label className="legend-toggle" htmlFor={shadeId}>
-            <input id={shadeId} type="checkbox" checked={shadeAll} onChange={(e) => setShadeAll(e.target.checked)} />
-            Shade every area by score
-          </label>
         </div>
       )}
       {mode === "pick" && city && (

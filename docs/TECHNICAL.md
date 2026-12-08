@@ -12,7 +12,7 @@ What I built, how it works, and why it is built this way. The [README](../README
 | App | Vite 8, React 19, TypeScript, MapLibre GL 5, h3-js, pmtiles. No backend. |
 | Speed | Ranking all 4,939 New York hexagons against a source: 2.7 ms median in Node. Decoding a city: 4 ms. |
 | Payload | 423 KB gzipped JS (mostly MapLibre), 62 KB gzipped index, 76–433 KB gzipped per city, loaded on demand |
-| Tests | 43 pytest, 124 Vitest (incl. sanity checks on the real data), 20 Playwright runs on desktop + phone with an axe accessibility scan |
+| Tests | 43 pytest, 135 Vitest (incl. sanity checks on the real data), 22 Playwright runs on desktop + phone with an axe accessibility scan |
 
 ---
 
@@ -198,6 +198,8 @@ It also shows the weak spots honestly (section 8).
 
 The whole view lives in the URL hash: `#from=berlin&at=891f18b25b3ffff&name=Kreuzberg&to=lisbon&focus=nightlife`. Any view can be shared with **Copy link**, the tab title says what a link shows ("Kreuzberg → Lisbon · Feels Like"), a link pasted into an open tab is followed, and a broken or stale link (unknown city, invalid H3 cell, unknown focus) is validated and falls back to the landing page instead of crashing. On a phone, a shared link scrolls straight to the matches.
 
+A shared link also previews well: `index.html` carries Open Graph and Twitter tags pointing at a 1200×630 card (`web/public/og.png`), so Slack, iMessage, LinkedIn and X show the product, not a bare URL. The card isn't a mock-up: `npm run images` opens the real app on Kreuzberg → Lisbon, captures the map, and sets it beside the real top three. The same script regenerates the README screenshot. Tests check that the tags use absolute URLs, that the image exists at the size the tags declare, and that the card's names and scores are still what the app answers. The README's one-click examples are tested the same way (`readme.test.ts`): each link is parsed exactly as the app parses it, ranked, and compared with the three answers the table promises.
+
 ### 5.2 Search
 
 An accessible combobox (ARIA listbox, `aria-activedescendant`, arrow keys, Enter, Escape) over the 4,383 names plus the featured picks. Matching is accent- and punctuation-insensitive token-prefix matching ("gracia" finds Gràcia), names beat city names, and typing a bare city name lists that city's well-known neighborhoods. A searched point snaps to the nearest comparable hexagon within 1.2 km, or explains why it can't ("not enough places on the map around here").
@@ -211,7 +213,7 @@ This went through one real redesign, driven by feedback, and it's the part I'd p
 **Version 2**, what ships:
 
 - **Outlined zones instead of a heatmap** (`zones.ts`, `geo.ts`). Only two tiers are drawn: _closest_ (within 5 points of the best score) and _also similar_ (within 12, reaching down to the weakest numbered pick so every pin sits in a zone, and never more than 8% of the city). Hexagons in each tier are merged with `cellsToMultiPolygon` into outlines, so they read as areas, not a grid; the similar shape contains the closest one, so they nest without gaps. Soft fills (two steps of one blue ramp at 30%) under crisp edges keep the streets and names readable underneath. Measured on the featured neighborhoods against every other city: about 5–50 "closest" and 50–130 "similar" hexagons, a focused picture in every city.
-- **Every spot is still inspectable.** An invisible full-city hexagon layer is the hover and click target: pointing at any spot shows "Name · 64% similar"; clicking adds a card explaining it. A legend checkbox brings the full shading back for people who want it.
+- **Every spot is still inspectable.** An invisible full-city hexagon layer is the hover and click target: pointing at any spot shows "Name · 64% similar"; clicking adds a card explaining it. For a while a legend checkbox brought the full shading back; I removed it, because one clear way to read the map beats an option nobody needed, and every spot's score is still one hover away.
 - **A real street map.** OpenFreeMap's Positron (OpenStreetMap data, free, no key) adds buildings, street names and neighborhood names. Our layers go under its first label layer, so labels stay on top of the zones. I adapt the style in code: our 20 city dots own the world view (Positron's own city names appear from zoom 9.5, country names from zoom 3, so "Denm●rk" never happens), road shields check that a number exists before comparing it (the stock style logs a warning per unnumbered road), and an unused relief raster source is dropped so it never loads.
 - **A fallback that keeps the app alive.** `loadBasemap()` fetches the Positron style with a 6-second timeout and validates it. On any failure (network, HTTP error, not a style, timeout) the app uses the self-hosted Overture basemap from 3.7, which ships with the app. An outage costs detail, not the app. This is covered by unit tests for every failure path and an end-to-end test that blocks OpenFreeMap entirely.
 - **The camera frames the answer.** Once matches are known, the map fits the three picks plus room for their walk areas (not the whole city bounding box), and does so again when the picks change or the city is chosen again.
@@ -224,7 +226,7 @@ Each match card: number, name, score in words and %, ✓ shared and ≠ differen
 
 ### 5.5 Accessibility
 
-Semantic headings and landmarks, labelled groups for the chip rows with `aria-pressed`, a real combobox, live regions for results and notices, visible focus, a legend checkbox with a real label, text contrast fixed where axe flagged it (secondary ink darkened to `#6b6863`), links inside text underlined. The Playwright suite runs axe (WCAG 2 A/AA) on the landing page and on a results page; it reports zero violations.
+Semantic headings and landmarks, labelled groups for the chip rows with `aria-pressed`, a real combobox, live regions for results and notices, visible focus, text contrast fixed where axe flagged it (secondary ink darkened to `#6b6863`), links inside text underlined. The Playwright suite runs axe (WCAG 2 A/AA) on the landing page and on a results page; it reports zero violations.
 
 ### 5.6 Bundle
 
@@ -237,9 +239,9 @@ One JS bundle, 423 KB gzipped, most of it MapLibre GL. Splitting it would only a
 | Layer | What | Count |
 |---|---|---|
 | Pipeline (pytest) | distance maths, name cleaning (parametrized against real bad names), label choice, dedupe, registry-name and stay filters, notable picks, percentiles with ties, category mapping, tile pruning and concatenation, tile maths, MVT ring decoding, polygon simplification | 43 |
-| App units (Vitest) | match/rank/distinct picks, explanations, fingerprints, search, URL parsing, link safety, colors, zones, zone geometry, camera bounds, basemap adaptation and every fallback path (HTTP error, bad JSON, not a style, no network, timeout) | 76 |
-| Real data (Vitest) | consistency of each of the 20 city files and the index, every pick resolves, self-match = 100, same-city avoidance, downtown→downtown, quiet→quiet, known twins, score calibration, speed | 48 |
-| Browser (Playwright) | landing, full pick→city→matches flow, keyboard search, shared link, focus chips, clicking the map, zone legend and shading toggle, pins in view after adjusting, OpenFreeMap blocked, broken links, axe scan; on desktop Chrome and a Pixel 7 profile | 11 tests × 2 devices: 20 runs (2 desktop-only tests skip on the phone) |
+| App units (Vitest) | match/rank/distinct picks, explanations, fingerprints, search, URL parsing, link safety, colors, zones, zone geometry, camera bounds, basemap adaptation and every fallback path (HTTP error, bad JSON, not a style, no network, timeout), link-preview tags and image | 80 |
+| Real data (Vitest) | consistency of each of the 20 city files and the index, every pick resolves, self-match = 100, same-city avoidance, downtown→downtown, quiet→quiet, known twins, score calibration, speed, every README example and the preview card still match the app | 55 |
+| Browser (Playwright) | landing, full pick→city→matches flow, keyboard search, shared link, focus chips, clicking the map, zone legend, pins in view after adjusting, OpenFreeMap blocked, link-preview tags and card served, broken links, axe scan; on desktop Chrome and a Pixel 7 profile | 12 tests × 2 devices: 22 runs (2 desktop-only tests skip on the phone) |
 
 CI (`.github/workflows/ci.yml`) runs all of it on every push, then deploys `web/dist` to GitHub Pages from `main`. The packaged static site (`submission/feels-like-site.zip`) was also verified by serving it from a `/feels-like/` sub-path with byte-range support, exactly like Pages, and running the whole Playwright suite against it.
 
@@ -287,5 +289,6 @@ make data                                       # fetch → build_cities → ext
 make test                                       # pytest + type-check + Vitest
 make e2e                                        # Playwright, desktop + phone, against a production build
 cd web && npm run eval                          # famous neighborhoods' twins in every city
+cd web && npm run images                        # README screenshot + link-preview card (needs `npm run preview` running)
 BASE_URL=https://<host>/feels-like/ npx playwright test   # against a deployed copy
 ```

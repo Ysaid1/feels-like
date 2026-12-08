@@ -128,16 +128,14 @@ test("clicking the map shows how any spot compares", async ({ page, isMobile }) 
   await expect(cards(page)).toHaveCount(3);
 });
 
-test("the map outlines the best areas, and can shade every area instead", async ({ page, isMobile }) => {
-  test.skip(isMobile, "the phone legend stays small: no toggle");
+test("the map outlines the best areas and keys them in the legend", async ({ page }) => {
   await open(page, KREUZBERG_TO_LISBON);
   const legend = page.getByLabel("Map legend");
   await expect(legend).toContainText("Closest match");
   await expect(legend).toContainText("Also similar");
+  // One way to read the map, nothing to toggle.
+  await expect(legend.getByRole("checkbox")).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^Match \d:/ })).toHaveCount(3);
-  await legend.getByRole("checkbox", { name: "Shade every area by score" }).check();
-  await expect(legend).toContainText("more similar");
-  await expect(legend).not.toContainText("Closest match");
 });
 
 test("still works when the street map can't be reached", async ({ page }) => {
@@ -147,6 +145,19 @@ test("still works when the street map can't be reached", async ({ page }) => {
   await expect(cards(page)).toHaveCount(3);
   await expect(page.getByLabel("Map legend")).toContainText("Closest match");
   expect(errors).toEqual([]);
+});
+
+test("a shared link previews as a card, and the card is served", async ({ page, request, isMobile }) => {
+  test.skip(isMobile, "same files on every device");
+  await page.goto("./");
+  const og = (key: string) => page.locator(`meta[property="${key}"]`).getAttribute("content");
+  expect(await og("og:title")).toContain("Feels Like");
+  expect(await og("og:image")).toMatch(/^https:\/\/.+\/og\.png$/);
+  expect(await page.locator('meta[name="twitter:card"]').getAttribute("content")).toBe("summary_large_image");
+  // The image ships with the site (locally, or on the deployed copy).
+  const img = await request.get(new URL("og.png", page.url()).href);
+  expect(img.status()).toBe(200);
+  expect(img.headers()["content-type"]).toBe("image/png");
 });
 
 test("broken links fall back gracefully", async ({ page }) => {

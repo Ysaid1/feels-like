@@ -10,7 +10,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "e2e": "playwright test --trace off",
-    "eval": "EVAL=1 vitest run src/lib/eval.test.ts --disableConsoleIntercept"
+    "eval": "EVAL=1 vitest run src/lib/eval.test.ts --disableConsoleIntercept",
+    "images": "node scripts/images.mjs"
   },
   "dependencies": {
     "h3-js": "4.5.0",

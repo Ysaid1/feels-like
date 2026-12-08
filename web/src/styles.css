@@ -677,18 +677,6 @@ a {
   white-space: nowrap;
 }
 
-.legend-bar {
-  height: 10px;
-  border-radius: 3px;
-}
-
-.legend-ticks {
-  display: flex;
-  justify-content: space-between;
-  color: var(--ink-2);
-  margin-top: 2px;
-}
-
 .legend-keys {
   list-style: none;
   margin: 0;
@@ -710,22 +698,6 @@ a {
   border: 1.5px solid;
   border-radius: 3px;
   flex: none;
-}
-
-.legend-toggle {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--line);
-  color: var(--ink-2);
-  cursor: pointer;
-}
-
-.legend-toggle input {
-  margin: 0;
-  accent-color: var(--accent);
 }
 
 .legend-pins {
@@ -792,8 +764,7 @@ a {
   .legend-title {
     margin-bottom: 4px;
   }
-  .legend-pins,
-  .legend-toggle {
+  .legend-pins {
     display: none;
   }
   .map-hint {
