@@ -1,0 +1,14 @@
+# Overture slices downloaded by pipeline/fetch.py (re-creatable, ~1 GB)
+.cache/
+__pycache__/
+.pytest_cache/
+.venv/
+
+web/node_modules/
+web/dist/
+web/test-results/
+web/playwright-report/
+*.log
+.DS_Store
+*.tsbuildinfo
+submission/

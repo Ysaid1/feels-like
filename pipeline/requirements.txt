@@ -1,0 +1,9 @@
+# Pipeline dependencies (Python 3.11+). Install: pip install -r pipeline/requirements.txt
+duckdb==2.0.1
+h3==4.5.1
+shapely==2.2.0
+pmtiles==3.8.1
+mapbox-vector-tile==2.2.0
+protobuf==6.33.6
+requests==2.34.2
+pytest==9.2.0
